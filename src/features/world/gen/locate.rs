@@ -6,12 +6,14 @@ use super::super::constants::{CHUNK_SIZE_X, CHUNK_SIZE_Y, CHUNK_SIZE_Z};
 use super::super::dimension::DimensionId;
 use super::castle::{castle_chunk_part, overworld_castle_in_region, CASTLE_REGION_CHUNKS};
 use super::floating_island::{floating_island_in_region, FLOATING_ISLAND_REGION_CHUNKS};
+use super::galleon::{galleon_chunk_part, galleon_in_region, GALLEON_REGION_CHUNKS};
 use super::rether_castle::{
     rether_castle_chunk_part, rether_castle_in_region, RETHER_CASTLE_REGION_CHUNKS,
 };
 use super::rether_structures::{
     rether_fortress_chunk_part, rether_fortress_in_region, RETHER_FORTRESS_REGION_CHUNKS,
 };
+use super::structures_extra::SHIPWRECK_CHANCE_MOD;
 use super::terrain::{get_biome_at, get_height_at, hash_coords};
 use super::village::{is_village_biome, village_layout_component};
 
@@ -32,6 +34,7 @@ pub enum StructureKind {
     CoralRuin,
     CaveDungeon,
     Shipwreck,
+    Galleon,
     RuinedWatchtower,
     SunkenSwampRuin,
     MossyAqueduct,
@@ -59,6 +62,7 @@ pub const ALL_STRUCTURE_IDS: &[&str] = &[
     "coral_ruin",
     "cave_dungeon",
     "shipwreck",
+    "galleon",
     "ruined_watchtower",
     "sunken_swamp_ruin",
     "mossy_aqueduct",
@@ -88,6 +92,7 @@ impl StructureKind {
             Self::CoralRuin => "coral_ruin",
             Self::CaveDungeon => "cave_dungeon",
             Self::Shipwreck => "shipwreck",
+            Self::Galleon => "galleon",
             Self::RuinedWatchtower => "ruined_watchtower",
             Self::SunkenSwampRuin => "sunken_swamp_ruin",
             Self::MossyAqueduct => "mossy_aqueduct",
@@ -125,6 +130,9 @@ impl StructureKind {
             "coral_ruin" => Some(Self::CoralRuin),
             "cave_dungeon" | "cave_dungeon_ruin" | "dungeon" => Some(Self::CaveDungeon),
             "shipwreck" | "ship" | "statek" => Some(Self::Shipwreck),
+            "galleon" | "grand_ship" | "big_ship" | "galeon" | "wielki_statek" | "duzy_statek" => {
+                Some(Self::Galleon)
+            }
             "ruined_watchtower" | "watchtower" => Some(Self::RuinedWatchtower),
             "sunken_swamp_ruin" | "swamp_ruin" => Some(Self::SunkenSwampRuin),
             "mossy_aqueduct" | "aqueduct" => Some(Self::MossyAqueduct),
@@ -363,6 +371,14 @@ pub fn structure_at_chunk(
                     (cz - cdz) * CHUNK_SIZE_Z + 8,
                 ));
             }
+            if let Some((gdx, sea_y, _)) = galleon_chunk_part(cx, cz, seed) {
+                return Some((
+                    StructureKind::Galleon,
+                    (cx - gdx) * CHUNK_SIZE_X + 8,
+                    sea_y + 2,
+                    cz * CHUNK_SIZE_Z + 8,
+                ));
+            }
             let reg_x = cx.div_euclid(20);
             let reg_z = cz.div_euclid(20);
             if let Some((v_cx, v_cz, v_height)) = village_in_region(reg_x, reg_z, seed) {
@@ -492,7 +508,7 @@ pub fn structure_at_chunk(
             }
             if found.is_none()
                 && matches!(c_biome, Biome::Ocean | Biome::DeepOcean)
-                && chunk_hash % 131 == 0
+                && chunk_hash % SHIPWRECK_CHANCE_MOD == 0
             {
                 found = Some((StructureKind::Shipwreck, 20));
             } else if found.is_none()
@@ -619,6 +635,17 @@ pub fn locate_nearest_structure(
             FLOATING_ISLAND_REGION_CHUNKS,
             &mut best,
             |rx, rz| floating_island_in_region(rx, rz, seed).map(|(cx, cz, y, _)| (cx, cz, y)),
+        ),
+        StructureKind::Galleon => search_region_grid(
+            origin_x,
+            origin_z,
+            origin_cx,
+            origin_cz,
+            max_radius_chunks,
+            max_dist_sq,
+            GALLEON_REGION_CHUNKS,
+            &mut best,
+            |rx, rz| galleon_in_region(rx, rz, seed).map(|(cx, cz, y, _)| (cx, cz, y + 2)),
         ),
         StructureKind::RetherFortress => search_region_grid(
             origin_x,
@@ -906,6 +933,15 @@ mod tests {
             0,
             seed,
             StructureKind::FloatingIsland,
+            DEFAULT_STRUCTURE_RADIUS_CHUNKS,
+        )
+        .is_some());
+        assert!(locate_nearest_structure(
+            DimensionId::Overworld,
+            0,
+            0,
+            seed,
+            StructureKind::Galleon,
             DEFAULT_STRUCTURE_RADIUS_CHUNKS,
         )
         .is_some());

@@ -192,3 +192,92 @@ fn p3_07_and_p3_08_help_details_and_locate_structure_biome_with_cooldown() {
             if text.contains("rether_fortress") && text.contains("Overworld")
     )));
 }
+
+#[test]
+fn locate_emits_clickable_tp_link_with_height_clearance() {
+    use crate::features::world::{locate_nearest_structure, StructureKind, DEFAULT_STRUCTURE_RADIUS_CHUNKS};
+
+    let seed = 133742;
+    let mut core = make_core(ServerCoreConfig {
+        level_seed: seed,
+        ..ServerCoreConfig::default()
+    });
+    core.add_player(1, "Explorer".to_string(), Some(0), true, (0.0, 40.0, 0.0), 0);
+    core.drain_outgoing();
+
+    // 1. Overworld Castle: teleport Y must clear the 25-block-tall keep spires
+    let expected_castle = locate_nearest_structure(
+        DimensionId::Overworld,
+        0,
+        0,
+        seed,
+        StructureKind::Castle,
+        DEFAULT_STRUCTURE_RADIUS_CHUNKS,
+    )
+    .expect("seed 133742 should locate a castle");
+    core.execute_command(Some(1), "/locate structure castle");
+    let castle_out = core.drain_outgoing();
+    let tp_cmd = castle_out
+        .iter()
+        .find_map(|ev| match ev {
+            ServerOutgoing::ToPlayer(1, ServerPacket::ChatMessage { text, .. }) => {
+                let start = text.find("|/tp ")? + 1;
+                let end = text[start..].find("]]")? + start;
+                Some(text[start..end].to_string())
+            }
+            _ => None,
+        })
+        .expect("/locate structure castle must emit a clickable [[...|/tp ...]] link");
+
+    let parts: Vec<i32> = tp_cmd
+        .split_whitespace()
+        .skip(1)
+        .map(|s| s.parse::<i32>().expect("numeric tp coord"))
+        .collect();
+    assert_eq!(parts.len(), 3);
+    assert_eq!(parts[0], expected_castle.x);
+    assert_eq!(parts[2], expected_castle.z);
+    let castle_base_y = expected_castle.y.unwrap();
+    assert!(
+        parts[1] >= (castle_base_y + 28).min(124),
+        "castle TP y={} must clear keep spires above base_y={}",
+        parts[1],
+        castle_base_y
+    );
+
+    // Clicking the generated command actually teleports the player there
+    core.execute_command(Some(1), &tp_cmd);
+    let p = &core.players[&1];
+    assert_eq!(p.x as i32, parts[0]);
+    assert_eq!(p.y as i32, parts[1]);
+    assert_eq!(p.z as i32, parts[2]);
+
+    // 2. Biome locate also emits a clickable /tp link safely above surface/ocean
+    core.sim_time += 4.0;
+    core.drain_outgoing();
+    core.execute_command(Some(1), "/locate biome plains");
+    let mut biome_tp = None;
+    for _ in 0..40 {
+        let out = core.drain_outgoing();
+        if let Some(cmd) = out.iter().find_map(|ev| match ev {
+            ServerOutgoing::ToPlayer(1, ServerPacket::ChatMessage { text, .. }) => {
+                let start = text.find("|/tp ")? + 1;
+                let end = text[start..].find("]]")? + start;
+                Some(text[start..end].to_string())
+            }
+            _ => None,
+        }) {
+            biome_tp = Some(cmd);
+            break;
+        }
+        core.tick(0.05);
+    }
+    let biome_tp = biome_tp.expect("/locate biome plains must emit a clickable /tp link");
+    let b_parts: Vec<i32> = biome_tp
+        .split_whitespace()
+        .skip(1)
+        .map(|s| s.parse::<i32>().expect("numeric biome tp coord"))
+        .collect();
+    assert_eq!(b_parts.len(), 3);
+    assert!(b_parts[1] >= 38 && b_parts[1] <= 124);
+}

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use crate::app::{GameState, RustCraftApp};
 use crate::core::math::{Mat4, Vec3};
 use crate::features::blocks::BlockId;
-use crate::features::meshing::NUM_SUBCHUNKS;
+use crate::features::meshing::{build_chunk_mesh_from_job, NUM_SUBCHUNKS};
 use crate::features::rendering::chunk_spawn_y_offset;
 use crate::features::rendering::software::FrustumPlanes;
 use crate::features::world::{DimensionId, PortalRenderView, World};
@@ -284,6 +284,46 @@ impl WgpuSurfaceRenderer {
         const MAX_IN_FLIGHT_MESH_JOBS: usize = 64;
         const MAX_NEW_MESH_JOBS_PER_FRAME: usize = 32;
         const MAX_GPU_STAGED_MESHES: usize = 96;
+        const MAX_SYNC_URGENT_REMESHES_PER_FRAME: usize = 4;
+
+        // DLACZEGO: Player/server block edits (`urgent_dirty`) must never stall behind 64-chunk
+        // terrain streaming queues or already-pending stale jobs. Remesh the closest edits
+        // synchronously in the same frame and push any overflow (e.g. TNT / `/fill`) to the
+        // high-priority AsyncMesher lane bypassing the background in-flight cap.
+        self.dirty_candidates.clear();
+        for (&key, chunk) in &world.chunks {
+            if chunk.urgent_dirty {
+                let dx = (key.0 - cam_cx) as i64;
+                let dz = (key.1 - cam_cz) as i64;
+                self.dirty_candidates.push((0u8, dx * dx + dz * dz, key));
+            }
+        }
+        if !self.dirty_candidates.is_empty() {
+            self.dirty_candidates
+                .sort_unstable_by_key(|&(_, dist_sq, _)| dist_sq);
+            let urgent_keys: Vec<(i32, i32)> =
+                self.dirty_candidates.iter().map(|&(_, _, k)| k).collect();
+            for (idx, key) in urgent_keys.into_iter().enumerate() {
+                if let Some(chunk) = world.chunks.get_mut(&key) {
+                    chunk.urgent_dirty = false;
+                    chunk.dirty = false;
+                }
+                if let Some(job) = world.create_mesh_job(key) {
+                    if idx < MAX_SYNC_URGENT_REMESHES_PER_FRAME {
+                        self.async_mesher
+                            .record_sync_override(world.active_dimension, key);
+                        self.pending_mesh_keys.remove(&key);
+                        let tris = build_chunk_mesh_from_job(&job);
+                        self.mesh_cache.insert(key, tris);
+                    } else if self.async_mesher.submit_urgent_job(job) {
+                        self.pending_mesh_keys.insert(key);
+                    } else if let Some(chunk) = world.chunks.get_mut(&key) {
+                        chunk.urgent_dirty = true;
+                        chunk.dirty = true;
+                    }
+                }
+            }
+        }
 
         let allow_new_unmeshed = self.mesh_cache.len() < MAX_GPU_STAGED_MESHES;
         let job_budget = MAX_IN_FLIGHT_MESH_JOBS
@@ -442,36 +482,48 @@ impl WgpuSurfaceRenderer {
 
         let p_cx0 = (portal_cam.x / 16.0).floor() as i32;
         let p_cz0 = (portal_cam.z / 16.0).floor() as i32;
-        let mut to_submit: Vec<(u8, i64, (i32, i32))> = Vec::new();
+        let mut to_submit: Vec<(u8, i64, (i32, i32), bool)> = Vec::new();
         for &key in &self.portal_visible_keys {
-            if self.portal_pending_mesh_keys.contains(&key) {
-                continue;
-            }
             let Some(chunk) = world.other_dim.chunks.get(&key) else {
                 continue;
             };
+            let is_urgent = chunk.urgent_dirty;
+            if !is_urgent && self.portal_pending_mesh_keys.contains(&key) {
+                continue;
+            }
             let in_arena = self.portal_arena.contains_key(&key);
             let missing = !in_arena && !self.portal_mesh_cache.contains_key(&key);
             // DLACZEGO: Re-mesh dirty chunks in `other_dim` as well as missing ones so obsidian
             // frame edits or neighbor arrivals never leave stale geometry in `portal_arena`.
-            if chunk.dirty || missing {
+            if is_urgent || chunk.dirty || missing {
                 let dx = (key.0 - p_cx0) as i64;
                 let dz = (key.1 - p_cz0) as i64;
                 let d_sq = dx * dx + dz * dz;
-                let tier = if chunk.dirty && in_arena { 0u8 } else { 1u8 };
-                to_submit.push((tier, d_sq, key));
+                let tier = if is_urgent || (chunk.dirty && in_arena) {
+                    0u8
+                } else {
+                    1u8
+                };
+                to_submit.push((tier, d_sq, key, is_urgent));
             }
         }
-        to_submit.sort_unstable_by_key(|&(tier, d_sq, _)| (tier, d_sq));
-        for (_, _, key) in to_submit.into_iter().take(16) {
+        to_submit.sort_unstable_by_key(|&(tier, d_sq, _, _)| (tier, d_sq));
+        for (_, _, key, is_urgent) in to_submit.into_iter().take(16) {
             if let Some(chunk) = world.other_dim.chunks.get_mut(&key) {
                 chunk.dirty = false;
+                chunk.urgent_dirty = false;
             }
             if let Some(job) = world.create_other_dim_mesh_job(key) {
-                if self.async_mesher.submit_job(job) {
+                let submitted = if is_urgent {
+                    self.async_mesher.submit_urgent_job(job)
+                } else {
+                    self.async_mesher.submit_job(job)
+                };
+                if submitted {
                     self.portal_pending_mesh_keys.insert(key);
                 } else if let Some(chunk) = world.other_dim.chunks.get_mut(&key) {
                     chunk.dirty = true;
+                    chunk.urgent_dirty |= is_urgent;
                 }
             }
         }

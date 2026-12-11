@@ -99,6 +99,46 @@ pub fn worker_thread_count(min: usize, max: usize, vita_count: usize) -> usize {
     }
 }
 
+/// Returns recommended worker thread count for background terrain generation so it does not
+/// starve the main render loop or chunk meshers on <=8-thread CPUs.
+pub fn background_gen_thread_count() -> usize {
+    #[cfg(target_os = "vita")]
+    {
+        1
+    }
+    #[cfg(any(target_arch = "wasm32", target_os = "xbox360", target_os = "xenon", target_arch = "powerpc", feature = "xbox360"))]
+    {
+        0
+    }
+    #[cfg(target_os = "android")]
+    {
+        std::thread::available_parallelism()
+            .map(|n| (n.get() / 4).clamp(1, 2))
+            .unwrap_or(1)
+    }
+    #[cfg(not(any(
+        target_os = "vita",
+        target_os = "android",
+        target_arch = "wasm32",
+        target_os = "xbox360",
+        target_os = "xenon",
+        target_arch = "powerpc",
+        feature = "xbox360"
+    )))]
+    {
+        let logical = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4);
+        if logical <= 4 {
+            1
+        } else if logical <= 8 {
+            2
+        } else {
+            (logical / 3).clamp(2, 4)
+        }
+    }
+}
+
 /// Returns active software rasterizer thread count (`rayon::current_num_threads()` where enabled, `1` on Vita/WASM).
 pub fn raster_thread_count() -> usize {
     #[cfg(not(any(target_arch = "wasm32", target_os = "vita")))]

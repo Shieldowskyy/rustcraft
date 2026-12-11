@@ -25,8 +25,16 @@ pub fn amplified_weight_at(wx: i32, wz: i32, seed: u32, continentalness: f32) ->
     edge_c * edge_a
 }
 
+/// Single-pass column sample sharing continentalness, river noise, and amplified weight.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ColumnSample {
+    pub(super) biome: Biome,
+    pub(super) amp_w: f32,
+    pub(super) height: i32,
+}
+
 #[inline(always)]
-pub fn get_biome_at(wx: i32, wz: i32, seed: u32) -> (Biome, f32) {
+fn sample_biome_parts(wx: i32, wz: i32, seed: u32) -> (Biome, f32, f32, f32) {
     let (fx, fz) = (wx as f32, wz as f32);
     let continentalness = fractal_noise2(fx * 0.0012, fz * 0.0012, seed.wrapping_add(2500), 4, 0.5);
     let temp = fractal_noise2(fx * 0.0010, fz * 0.0010, seed.wrapping_add(500), 4, 0.5);
@@ -95,11 +103,19 @@ pub fn get_biome_at(wx: i32, wz: i32, seed: u32) -> (Biome, f32) {
         else { Biome::Savanna }
     } else { Biome::Forest };
 
-    (biome, continentalness)
+    (biome, continentalness, river, amp_w)
 }
 
 #[inline(always)]
-pub fn get_height_at(wx: i32, wz: i32, seed: u32, biome: Biome, continentalness: f32) -> i32 {
+fn compute_height_with_parts(
+    wx: i32,
+    wz: i32,
+    seed: u32,
+    biome: Biome,
+    continentalness: f32,
+    river_noise: f32,
+    amp_w: f32,
+) -> i32 {
     let fx = wx as f32;
     let fz = wz as f32;
     let n = fractal_noise2(fx * 0.012, fz * 0.012, seed, 4, 0.5);
@@ -160,12 +176,10 @@ pub fn get_height_at(wx: i32, wz: i32, seed: u32, biome: Biome, continentalness:
         }
     };
 
-    let river_noise = fractal_noise2(fx * 0.0030, fz * 0.0030, seed.wrapping_add(6500), 2, 0.5);
     let river_t = smoothstep((0.10 - river_noise.abs()) / 0.065);
 
     // Smooth Amplified elevation lift applied continuously across the border so there are no vertical seam walls,
     // attenuated cleanly to 0 inside carved river channels (`river_t == 1.0`).
-    let amp_w = amplified_weight_at(wx, wz, seed, continentalness);
     let h = if amp_w > 0.001 && continentalness >= -0.105 {
         let spire = (fractal_noise2(fx * 0.0085, fz * 0.0085, seed.wrapping_add(19421), 4, 0.58) + 0.55).max(0.0);
         let plateau = smoothstep((fractal_noise2(fx * 0.0042, fz * 0.0042, seed.wrapping_add(19507), 3, 0.5) + 0.25) / 0.85);
@@ -178,6 +192,40 @@ pub fn get_height_at(wx: i32, wz: i32, seed: u32, biome: Biome, continentalness:
     let river_cut = river_t * 10.0;
     let h = if continentalness >= -0.16 { h - river_cut } else { h };
     (h as i32).clamp(1, CHUNK_SIZE_Y - 4)
+}
+
+#[inline(always)]
+pub(super) fn sample_column_at(wx: i32, wz: i32, seed: u32) -> ColumnSample {
+    let (biome, continentalness, river_noise, amp_w) = sample_biome_parts(wx, wz, seed);
+    let height = compute_height_with_parts(
+        wx,
+        wz,
+        seed,
+        biome,
+        continentalness,
+        river_noise,
+        amp_w,
+    );
+    ColumnSample {
+        biome,
+        amp_w,
+        height,
+    }
+}
+
+#[inline(always)]
+pub fn get_biome_at(wx: i32, wz: i32, seed: u32) -> (Biome, f32) {
+    let (biome, continentalness, _, _) = sample_biome_parts(wx, wz, seed);
+    (biome, continentalness)
+}
+
+#[inline(always)]
+pub fn get_height_at(wx: i32, wz: i32, seed: u32, biome: Biome, continentalness: f32) -> i32 {
+    let fx = wx as f32;
+    let fz = wz as f32;
+    let river_noise = fractal_noise2(fx * 0.0030, fz * 0.0030, seed.wrapping_add(6500), 2, 0.5);
+    let amp_w = amplified_weight_at(wx, wz, seed, continentalness);
+    compute_height_with_parts(wx, wz, seed, biome, continentalness, river_noise, amp_w)
 }
 
 #[inline(always)]

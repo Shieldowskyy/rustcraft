@@ -405,6 +405,7 @@
   "cmd.locate.searching_biome": "Szukanie najblizszego biomu '{}'...",
   "cmd.locate.found_biome": "Najblizszy biom '{}' znajduje sie w ({}, ~) - {} blokow stad.",
   "cmd.locate.found_structure": "Najblizsza struktura '{}' znajduje sie w ({}, {}, {}) - {} blokow stad.",
+  "cmd.locate.tp_link": "Kliknij, aby sie teleportowac: {}",
   "cmd.locate.not_found_biome": "Nie znaleziono biomu '{}' w promieniu {} blokow.",
   "cmd.locate.not_found_structure": "Nie znaleziono struktury '{}' w promieniu {} blokow.",
   "cmd.ban.usage": "Uzycie: /ban <gracz> [powod]",

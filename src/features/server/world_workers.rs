@@ -8,7 +8,7 @@ use std::thread::JoinHandle;
 use crate::features::world::{
     encode_chunk_payload, Chunk, DimensionId, WorldGeneratorType,
 };
-use crate::platform::threading::{configure_worker_thread_affinity, worker_thread_count};
+use crate::platform::threading::{background_gen_thread_count, configure_worker_thread_affinity};
 use crate::platform::traits::capabilities;
 
 use super::persistence::{LevelMeta, WorldPersistence};
@@ -81,7 +81,8 @@ impl WorldWorkerPool {
             };
         }
 
-        let num_threads = worker_thread_count(2, 4, 1).max(1);
+        let num_threads = background_gen_thread_count().max(1);
+        let precompress_on_load = matches!(persistence, WorldPersistence::Directory(_));
         let (req_tx, req_rx) = mpsc::channel::<ChunkWorkerJob>();
         let (res_tx, res_rx) = mpsc::channel::<ChunkWorkerResult>();
         let req_rx = Arc::new(Mutex::new(req_rx));
@@ -115,22 +116,29 @@ impl WorldWorkerPool {
                                             dim,
                                         )
                                     });
-                                let compressed = match encode_chunk_payload(
-                                    &chunk.blocks,
-                                    &chunk.biomes,
-                                    chunk.fluid_meta.as_deref().map(Vec::as_slice),
-                                ) {
-                                    Ok(bytes) => Some(Arc::new(bytes)),
-                                    Err(err) => {
-                                        crate::server_error!(
-                                            "[SERVER] Failed to pre-compress loaded chunk ({}, {}, {:?}): {}",
-                                            cx,
-                                            cz,
-                                            dim,
-                                            err
-                                        );
-                                        None
+                                // DLACZEGO: Singleplayer (`SaveSlot` / `Memory`) streams chunks
+                                // zero-copy via `LocalChunkArc` and only compresses lazily if a
+                                // remote LAN client connects, saving major CPU during terrain gen.
+                                let compressed = if precompress_on_load {
+                                    match encode_chunk_payload(
+                                        &chunk.blocks,
+                                        &chunk.biomes,
+                                        chunk.fluid_meta.as_deref().map(Vec::as_slice),
+                                    ) {
+                                        Ok(bytes) => Some(Arc::new(bytes)),
+                                        Err(err) => {
+                                            crate::server_error!(
+                                                "[SERVER] Failed to pre-compress loaded chunk ({}, {}, {:?}): {}",
+                                                cx,
+                                                cz,
+                                                dim,
+                                                err
+                                            );
+                                            None
+                                        }
                                     }
+                                } else {
+                                    None
                                 };
                                 Some(ChunkWorkerResult::Loaded {
                                     dim,

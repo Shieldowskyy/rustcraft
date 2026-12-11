@@ -372,7 +372,18 @@ impl World {
 
 
     pub(super) fn mark_dirty(&mut self, cx: i32, cz: i32) {
-        if let Some(c) = self.chunks.get_mut(&(cx, cz)) { c.dirty = true; }
+        if let Some(c) = self.chunks.get_mut(&(cx, cz)) {
+            c.dirty = true;
+            c.edit_seq = c.edit_seq.wrapping_add(1);
+        }
+    }
+
+    pub(super) fn mark_urgent_dirty(&mut self, cx: i32, cz: i32) {
+        if let Some(c) = self.chunks.get_mut(&(cx, cz)) {
+            c.dirty = true;
+            c.urgent_dirty = true;
+            c.edit_seq = c.edit_seq.wrapping_add(1);
+        }
     }
 
     pub(super) fn mark_light_affected_chunks_dirty(&mut self, pos: IVec3) {
@@ -383,7 +394,7 @@ impl World {
 
         for cx in min_cx..=max_cx {
             for cz in min_cz..=max_cz {
-                self.mark_dirty(cx, cz);
+                self.mark_urgent_dirty(cx, cz);
             }
         }
     }

@@ -414,6 +414,7 @@
   "cmd.locate.searching_biome": "Searching for nearest biome '{}'...",
   "cmd.locate.found_biome": "Nearest biome '{}' is at ({}, ~) - {} blocks away.",
   "cmd.locate.found_structure": "Nearest structure '{}' is at ({}, {}, {}) - {} blocks away.",
+  "cmd.locate.tp_link": "Click to teleport: {}",
   "cmd.locate.not_found_biome": "Could not find biome '{}' within {} blocks.",
   "cmd.locate.not_found_structure": "Could not find structure '{}' within {} blocks.",
   "cmd.ban.usage": "Usage: /ban <player> [reason]",

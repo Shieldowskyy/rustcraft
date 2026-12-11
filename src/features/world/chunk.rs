@@ -30,6 +30,8 @@ pub struct Chunk {
     pub biomes: Arc<[u8; 256]>,
     pub fluid_meta: Option<Arc<Vec<u8>>>,
     pub dirty: bool,
+    pub urgent_dirty: bool,
+    pub edit_seq: u64,
 }
 
 impl Chunk {
@@ -53,6 +55,8 @@ impl Chunk {
             biomes: Arc::new(biomes),
             fluid_meta: None,
             dirty,
+            urgent_dirty: false,
+            edit_seq: 0,
         }
     }
 
@@ -71,6 +75,8 @@ impl Chunk {
             biomes,
             fluid_meta: None,
             dirty,
+            urgent_dirty: false,
+            edit_seq: 0,
         }
     }
 
@@ -90,6 +96,8 @@ impl Chunk {
             biomes,
             fluid_meta,
             dirty,
+            urgent_dirty: false,
+            edit_seq: 0,
         }
     }
 
@@ -161,6 +169,8 @@ impl Chunk {
                 }
             }
             self.dirty = true;
+            self.urgent_dirty = true;
+            self.edit_seq = self.edit_seq.wrapping_add(1);
         }
     }
 
@@ -214,6 +224,8 @@ impl Chunk {
         if fm[idx] != meta {
             Arc::make_mut(fm)[idx] = meta;
             self.dirty = true;
+            self.urgent_dirty = true;
+            self.edit_seq = self.edit_seq.wrapping_add(1);
         }
     }
 }

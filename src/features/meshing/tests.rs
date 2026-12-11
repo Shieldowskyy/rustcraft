@@ -5,7 +5,9 @@ use std::time::{Duration, Instant};
 use crate::core::math::{IVec3, Vec3};
 use crate::features::blocks::BlockId;
 use crate::features::rendering::atlas::TextureId;
-use crate::features::world::{Chunk, World, WorldGeneratorType, CHUNK_SIZE_X, CHUNK_SIZE_Y, CHUNK_SIZE_Z};
+use crate::features::world::{
+    Chunk, DimensionId, World, WorldGeneratorType, CHUNK_SIZE_X, CHUNK_SIZE_Y, CHUNK_SIZE_Z,
+};
 
 use super::shapes::emit_ladder;
 use super::{
@@ -752,6 +754,102 @@ fn iron_bars_mesh_connects_horizontally_with_thin_ccw_pane() {
     );
     let normal_z = ab.x * ac.y - ab.y * ac.x;
     assert!(normal_z > 0.0, "IronBars south face must use outward +Z CCW winding");
+}
+
+#[test]
+fn async_mesher_prioritizes_urgent_job_ahead_of_background_queue() {
+    let mut world = empty_superflat_world();
+    for cx in 0..24 {
+        let mut c = empty_chunk(cx, 0);
+        fill_dense_caves(&mut c);
+        world.chunks.insert((cx, 0), c);
+    }
+    let mut urgent_chunk = empty_chunk(99, 99);
+    urgent_chunk.set_local(8, 20, 8, BlockId::Stone);
+    world.chunks.insert((99, 99), urgent_chunk);
+
+    let mesher = AsyncMesher::with_worker_count(None, 1);
+    for cx in 0..24 {
+        assert!(mesher.submit_job(world.create_mesh_job((cx, 0)).unwrap()));
+    }
+    assert!(mesher.submit_urgent_job(world.create_mesh_job((99, 99)).unwrap()));
+
+    let mut seen_order = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while seen_order.len() < 4 && Instant::now() < deadline {
+        for (_, key, _) in mesher.drain_completed() {
+            seen_order.push(key);
+        }
+        if !seen_order.contains(&(99, 99)) {
+            std::thread::sleep(Duration::from_millis(2));
+        } else {
+            break;
+        }
+    }
+    let pos = seen_order
+        .iter()
+        .position(|&k| k == (99, 99))
+        .expect("urgent job (99, 99) did not finish promptly");
+    assert!(
+        pos <= 2,
+        "urgent job should jump ahead of 24 queued background jobs, finished at index {pos}: {:?}",
+        seen_order
+    );
+}
+
+#[test]
+fn async_mesher_sync_override_drops_stale_background_result() {
+    let mut world = empty_superflat_world();
+    let mut c0 = empty_chunk(0, 0);
+    fill_dense_caves(&mut c0);
+    let mut c1 = empty_chunk(1, 0);
+    c1.set_local(4, 10, 4, BlockId::Stone);
+    world.chunks.insert((0, 0), c0);
+    world.chunks.insert((1, 0), c1);
+
+    let mesher = AsyncMesher::with_worker_count(None, 1);
+    assert!(mesher.submit_job(world.create_mesh_job((0, 0)).unwrap()));
+    mesher.record_sync_override(DimensionId::Overworld, (0, 0));
+    assert!(mesher.submit_job(world.create_mesh_job((1, 0)).unwrap()));
+
+    let (key, mesh) = drain_one_result(&mesher);
+    assert_eq!(key, (1, 0), "stale (0, 0) mesh must be dropped after record_sync_override");
+    assert!(!mesh.is_empty());
+}
+
+#[test]
+fn async_mesher_urgent_resubmit_supersedes_older_queued_snapshot() {
+    let mut world = empty_superflat_world();
+    let mut blocker = empty_chunk(10, 0);
+    fill_dense_caves(&mut blocker);
+    let mut c = empty_chunk(0, 0);
+    c.set_local(8, 20, 8, BlockId::Stone);
+    world.chunks.insert((10, 0), blocker);
+    world.chunks.insert((0, 0), c);
+
+    let mesher = AsyncMesher::with_worker_count(None, 1);
+    assert!(mesher.submit_job(world.create_mesh_job((10, 0)).unwrap()));
+    assert!(mesher.submit_job(world.create_mesh_job((0, 0)).unwrap()));
+
+    world.set_block(IVec3::new(4, 20, 4), BlockId::Stone);
+    assert!(world.chunks.get(&(0, 0)).unwrap().urgent_dirty);
+    assert!(mesher.submit_urgent_job(world.create_mesh_job((0, 0)).unwrap()));
+
+    let mut latest_c0: Option<Vec<Triangle>> = None;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        for (_, key, mesh) in mesher.drain_completed() {
+            if key == (0, 0) {
+                latest_c0 = Some(mesh);
+            }
+        }
+        if latest_c0.is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let mesh = latest_c0.expect("expected superseded (0, 0) mesh");
+    assert_eq!(mesh.len(), 24, "urgent resubmit must return updated 2-block mesh");
 }
 
 

@@ -7,6 +7,9 @@ use super::structures::place_sunken_lava_basin;
 use super::terrain::{fill_box, hash_coords_3d, set_blk};
 use super::trees::place_trunk;
 
+/// Ocean chunk hash modulus for regular Abandoned Shipwrecks (`1 / 421` ocean chunks, ~3.2x rarer than 131).
+pub(super) const SHIPWRECK_CHANCE_MOD: u32 = 421;
+
 /// Stamps an abandoned wooden shipwreck on Ocean/DeepOcean waters around sea level (`y = 20`).
 pub(super) fn place_shipwreck(blocks: &mut [u8], cx: i32, sea_y: i32, cz: i32, seed: u32) {
     let deck_y = sea_y;

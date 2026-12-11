@@ -6,6 +6,8 @@ mod castle_dungeon;
 mod castle_keep;
 mod castle_outer;
 mod floating_island;
+mod galleon;
+mod galleon_rigging;
 pub mod locate;
 mod rether;
 mod rether_castle;
@@ -20,6 +22,7 @@ mod village_buildings;
 
 pub use castle::{overworld_castle_in_region, CastleStyle, CASTLE_REGION_CHUNKS};
 pub use floating_island::{floating_island_in_region, FLOATING_ISLAND_REGION_CHUNKS};
+pub use galleon::{galleon_in_region, GalleonStyle, GALLEON_REGION_CHUNKS};
 pub use locate::{
     locate_nearest_structure, structure_at_chunk, village_in_region, BiomeQuery, BiomeSearchJob,
     BiomeSearchStep, LocatedPoint, StructureKind, ALL_BIOME_IDS, ALL_STRUCTURE_IDS,
@@ -46,6 +49,7 @@ use super::dimension::DimensionId;
 
 use castle::{castle_chunk_part, place_overworld_castle_chunk};
 use floating_island::place_floating_island;
+use galleon::{galleon_chunk_part, place_galleon_chunk};
 use structures::{
     place_cave_dungeon_ruin, place_coral_ruin, place_desert_buried_ruin, place_desert_well,
     place_forest_cabin, place_frozen_ruin, place_mountain_shrine, place_overgrown_temple_ruin,
@@ -53,9 +57,9 @@ use structures::{
 };
 use structures_extra::{
     place_abandoned_camp, place_darkstone_monolith, place_desert_colonnade, place_mossy_aqueduct,
-    place_ruined_watchtower, place_shipwreck, place_sunken_swamp_ruin,
+    place_ruined_watchtower, place_shipwreck, place_sunken_swamp_ruin, SHIPWRECK_CHANCE_MOD,
 };
-use terrain::{amplified_weight_at, hash_coords_3d};
+use terrain::{hash_coords_3d, sample_column_at};
 use trees::{
     place_acacia_tree, place_birch_tree, place_dark_oak_tree, place_ellipsoid_tree,
     place_huge_brown_mushroom, place_huge_red_mushroom, place_ice_spike, place_jungle_bush,
@@ -96,6 +100,7 @@ impl Chunk {
             UndergroundCrypt(i32, i32, i32),
             CavernShrine(i32, i32, i32),
             Castle(i32, i32, i32, CastleStyle),
+            Galleon(i32, i32, GalleonStyle),
         }
 
         let (center_wx, center_wz) = (cx * CHUNK_SIZE_X + 8, cz * CHUNK_SIZE_Z + 8);
@@ -126,6 +131,9 @@ impl Chunk {
 
         if let Some((cdx, cdz, c_by, style)) = castle_chunk_part(cx, cz, seed) {
             structure = Some(Structure::Castle(cdx, c_by, cdz, style));
+            struct_exclusion = (0, 16, 0, 16);
+        } else if let Some((gdx, sea_y, g_style)) = galleon_chunk_part(cx, cz, seed) {
+            structure = Some(Structure::Galleon(gdx, sea_y, g_style));
             struct_exclusion = (0, 16, 0, 16);
         } else if let Some(comp) = village_comp {
             structure = Some(Structure::Village(8, v_height, 8, v_biome, comp));
@@ -173,7 +181,7 @@ impl Chunk {
                 struct_exclusion = (3, 13, 3, 13);
             }
         }
-        if structure.is_none() && matches!(c_biome, Biome::Ocean | Biome::DeepOcean) && chunk_hash % 131 == 0 {
+        if structure.is_none() && matches!(c_biome, Biome::Ocean | Biome::DeepOcean) && chunk_hash % SHIPWRECK_CHANCE_MOD == 0 {
             structure = Some(Structure::Shipwreck(8, 20, 8));
             struct_exclusion = (2, 14, 4, 12);
         } else if structure.is_none() && c_biome == Biome::DeepOcean && (4..12).contains(&center_height) && chunk_hash % 159 == 0 {
@@ -234,11 +242,12 @@ impl Chunk {
         for lx in 0..CHUNK_SIZE_X {
             for lz in 0..CHUNK_SIZE_Z {
                 let (wx, wz) = (cx * CHUNK_SIZE_X + lx, cz * CHUNK_SIZE_Z + lz);
-                let (biome, continentalness) = get_biome_at(wx, wz, seed);
+                let col = sample_column_at(wx, wz, seed);
+                let biome = col.biome;
+                let height = col.height;
+                let amp_w = col.amp_w;
                 biomes[Chunk::biome_index(lx, lz)] = biome.to_u8();
-                let height = get_height_at(wx, wz, seed, biome, continentalness);
                 let patch_noise = fractal_noise2(wx as f32 * 0.045, wz as f32 * 0.045, seed.wrapping_add(8881), 2, 0.5);
-                let amp_w = amplified_weight_at(wx, wz, seed, continentalness);
                 let is_mountain = matches!(
                     biome,
                     Biome::Mountain
@@ -251,7 +260,13 @@ impl Chunk {
                         | Biome::Amplified
                 );
 
-                for y in 0..CHUNK_SIZE_Y {
+                // DLACZEGO: `blocks` is zero-initialized (`BlockId::Air`), so stopping at
+                // `height.max(20)` skips the empty sky column above terrain with identical output.
+                let max_y = height.max(20).min(CHUNK_SIZE_Y - 1);
+                let wx_f = wx as f32;
+                let wz_f = wz as f32;
+
+                for y in 0..=max_y {
                     if y == 0 {
                         blocks[Chunk::index(lx, y, lz)] = BlockId::Bedrock.to_u8();
                         continue;
@@ -262,17 +277,65 @@ impl Chunk {
                         continue;
                     }
 
-                    let block = if y > height {
-                        if y <= 20 {
-                            if y == 20 && biome.has_snow() {
-                                BlockId::Ice
-                            } else {
-                                BlockId::Water
-                            }
+                    if y > height {
+                        let b = if y == 20 && biome.has_snow() {
+                            BlockId::Ice
                         } else {
-                            BlockId::Air
+                            BlockId::Water
+                        };
+                        blocks[Chunk::index(lx, y, lz)] = b.to_u8();
+                        continue;
+                    }
+
+                    // DLACZEGO: Evaluate caves before surface/ore/vein noise and short-circuit on
+                    // `c1² >= threshold` (since `c2² >= 0`), cutting >50% of 3D noise with bit-identical voxels.
+                    let y_f = y as f32;
+                    let mut is_cave = false;
+                    if y < height - 1 {
+                        let c1 = fractal_noise3(wx_f * 0.045, y_f * 0.065, wz_f * 0.045, seed.wrapping_add(3141), 2, 0.5);
+                        let c1_sq = c1 * c1;
+                        if c1_sq < 0.024 {
+                            let c2 = fractal_noise3(wx_f * 0.045, y_f * 0.065, wz_f * 0.045, seed.wrapping_add(9265), 2, 0.5);
+                            is_cave = (c1_sq + c2 * c2) < 0.024;
                         }
-                    } else if y == height {
+                    }
+                    if !is_cave && is_mountain && y >= 20 && (y < height || height >= 32) {
+                        let mc1 = fractal_noise3(wx_f * 0.036, y_f * 0.044, wz_f * 0.036, seed.wrapping_add(14423), 2, 0.5);
+                        let mc1_sq = mc1 * mc1;
+                        let limit = if y < height { 0.026 } else { 0.015 };
+                        if mc1_sq < limit {
+                            let mc2 = fractal_noise3(wx_f * 0.036, y_f * 0.044, wz_f * 0.036, seed.wrapping_add(27819), 2, 0.5);
+                            if (mc1_sq + mc2 * mc2) < limit {
+                                is_cave = true;
+                            }
+                        }
+                    }
+                    if !is_cave
+                        && biome == Biome::Amplified
+                        && amp_w > 0.35
+                        && y > 34
+                        && y < height - 2
+                    {
+                        let ov = fractal_noise3(
+                            wx_f * 0.032,
+                            y_f * 0.048,
+                            wz_f * 0.032,
+                            seed.wrapping_add(19991),
+                            2,
+                            0.5,
+                        );
+                        if ov < -0.34 {
+                            is_cave = true;
+                        }
+                    }
+                    if is_cave {
+                        if y <= OVERWORLD_LAVA_LEVEL {
+                            blocks[Chunk::index(lx, y, lz)] = BlockId::Lava.to_u8();
+                        }
+                        continue;
+                    }
+
+                    let block = if y == height {
                         match biome {
                             Biome::DeepOcean | Biome::Ocean | Biome::Desert | Biome::Beach => BlockId::Sand,
                             Biome::StoneBeach => BlockId::Stone,
@@ -387,67 +450,28 @@ impl Chunk {
                             BlockId::DiamondOre
                         }
                         else if is_mountain && ore_h % 139 == 0 && (10..=96).contains(&y) { BlockId::EmeraldOre }
-                        else {
+                        else if y <= 36 || (is_mountain && y >= 46) {
                             let vein_n = fractal_noise3(
-                                wx as f32 * 0.055,
-                                y as f32 * 0.075,
-                                wz as f32 * 0.055,
+                                wx_f * 0.055,
+                                y_f * 0.075,
+                                wz_f * 0.055,
                                 seed.wrapping_add(31337),
                                 2,
                                 0.5,
                             );
                             if y <= 15 && vein_n > 0.42 {
                                 BlockId::BlackStone
-                            } else if (y <= 36 || (is_mountain && y >= 46)) && vein_n > 0.25 {
+                            } else if vein_n > 0.25 {
                                 BlockId::DarkStone
                             } else {
                                 BlockId::Stone
                             }
+                        } else {
+                            BlockId::Stone
                         }
                     };
 
                     blocks[Chunk::index(lx, y, lz)] = block.to_u8();
-
-                    let mut is_cave = false;
-                    if y > 1 && y < height - 1 && block != BlockId::Water && block != BlockId::Air {
-                        let c1 = fractal_noise3(wx as f32 * 0.045, y as f32 * 0.065, wz as f32 * 0.045, seed.wrapping_add(3141), 2, 0.5);
-                        let c2 = fractal_noise3(wx as f32 * 0.045, y as f32 * 0.065, wz as f32 * 0.045, seed.wrapping_add(9265), 2, 0.5);
-                        is_cave = (c1 * c1 + c2 * c2) < 0.024;
-                    }
-                    if is_mountain && y >= 20 && block != BlockId::Water && block != BlockId::Air {
-                        let mc1 = fractal_noise3(wx as f32 * 0.036, y as f32 * 0.044, wz as f32 * 0.036, seed.wrapping_add(14423), 2, 0.5);
-                        let mc2 = fractal_noise3(wx as f32 * 0.036, y as f32 * 0.044, wz as f32 * 0.036, seed.wrapping_add(27819), 2, 0.5);
-                        let cave_dist_sq = mc1 * mc1 + mc2 * mc2;
-                        if cave_dist_sq < 0.026 && (y < height || (cave_dist_sq < 0.015 && height >= 32)) {
-                            is_cave = true;
-                        }
-                    }
-                    if biome == Biome::Amplified
-                        && amp_w > 0.35
-                        && y > 34
-                        && y < height - 2
-                        && block != BlockId::Water
-                        && block != BlockId::Air
-                    {
-                        let ov = fractal_noise3(
-                            wx as f32 * 0.032,
-                            y as f32 * 0.048,
-                            wz as f32 * 0.032,
-                            seed.wrapping_add(19991),
-                            2,
-                            0.5,
-                        );
-                        if ov < -0.34 {
-                            is_cave = true;
-                        }
-                    }
-                    if is_cave {
-                        blocks[Chunk::index(lx, y, lz)] = if y <= OVERWORLD_LAVA_LEVEL {
-                            BlockId::Lava.to_u8()
-                        } else {
-                            BlockId::Air.to_u8()
-                        };
-                    }
                 }
 
                 if height > 21 {
@@ -555,6 +579,9 @@ impl Chunk {
                 Structure::Castle(dx, y, dz, style) => {
                     place_overworld_castle_chunk(&mut blocks, &mut fluid_meta, dx, dz, y, style)
                 }
+                Structure::Galleon(dx, sea_y, style) => {
+                    place_galleon_chunk(&mut blocks, &mut fluid_meta, dx, sea_y, style)
+                }
             }
         }
 
@@ -586,7 +613,7 @@ impl Chunk {
             }
         }
 
-        let mut chunk = Chunk::new(cx, cz, blocks, true);
+        let mut chunk = Chunk::new_with_biomes(cx, cz, blocks, biomes, true);
         if let Some(fm) = fluid_meta {
             chunk.fluid_meta = Some(Arc::new(fm));
         }
@@ -689,6 +716,30 @@ mod tests {
             just_below_lava * 2 > total,
             "expected majority of diamonds just below lava level ({just_below_lava}/{total})"
         );
+    }
+
+    #[test]
+    fn chunk_generate_preserves_biomes_and_column_sample_matches_public_api() {
+        let seed = 424242;
+        for (cx, cz) in [(0, 0), (5, -7), (-12, 19)] {
+            let chunk = Chunk::generate(cx, cz, seed);
+            let expected_biomes =
+                Chunk::compute_biomes(cx, cz, seed, WorldGeneratorType::Default);
+            assert_eq!(
+                *chunk.biomes, expected_biomes,
+                "Chunk::generate must preserve computed biomes for ({cx}, {cz})"
+            );
+            for lx in (0..CHUNK_SIZE_X).step_by(4) {
+                for lz in (0..CHUNK_SIZE_Z).step_by(4) {
+                    let (wx, wz) = (cx * CHUNK_SIZE_X + lx, cz * CHUNK_SIZE_Z + lz);
+                    let col = sample_column_at(wx, wz, seed);
+                    let (b, cont) = get_biome_at(wx, wz, seed);
+                    let h = get_height_at(wx, wz, seed, b, cont);
+                    assert_eq!(col.biome, b);
+                    assert_eq!(col.height, h);
+                }
+            }
+        }
     }
 }
 

@@ -480,7 +480,7 @@ impl ChunkVertexArena {
             let dx = (cx - cam_cx) as i64;
             let dz = (cz - cam_cz) as i64;
             let d_sq = dx * dx + dz * dz;
-            let tier = if d_sq <= 9 {
+            let tier = if self.key_to_slab.contains_key(&(cx, cz)) || d_sq <= 9 {
                 0u8
             } else if frustum.map_or(true, |f| f.chunk_visible((cx, cz))) {
                 1u8
@@ -502,44 +502,49 @@ impl ChunkVertexArena {
             .filter_map(|k| mesh_cache.remove(&k).map(|tris| (k, tris)))
             .collect();
 
-        let packed: Vec<PackedArenaChunk> = batch
-            .into_par_iter()
-            .map(|(key, triangles)| {
-                let tri_count = triangles.len() as u32;
-                let mut opaque = Vec::with_capacity(triangles.len() * 3);
-                let mut cutout = Vec::new();
-                let mut trans = Vec::new();
-                let mut min_y = f32::INFINITY;
-                let mut max_y = f32::NEG_INFINITY;
+        let pack_chunk = |(key, triangles): ((i32, i32), Vec<Triangle>)| -> PackedArenaChunk {
+            let tri_count = triangles.len() as u32;
+            let mut opaque = Vec::with_capacity(triangles.len() * 3);
+            let mut cutout = Vec::new();
+            let mut trans = Vec::new();
+            let mut min_y = f32::INFINITY;
+            let mut max_y = f32::NEG_INFINITY;
 
-                for tri in &triangles {
-                    min_y = min_y.min(tri.v0.pos.y).min(tri.v1.pos.y).min(tri.v2.pos.y);
-                    max_y = max_y.max(tri.v0.pos.y).max(tri.v1.pos.y).max(tri.v2.pos.y);
-                    let layer = VulkanContext::texture_layer(tri.texture);
-                    let dest = match tri.texture.render_pass() {
-                        TextureRenderPass::Transparent => &mut trans,
-                        TextureRenderPass::Cutout => &mut cutout,
-                        TextureRenderPass::Opaque => &mut opaque,
-                    };
-                    dest.push(pack_vertex(&tri.v0, layer));
-                    dest.push(pack_vertex(&tri.v1, layer));
-                    dest.push(pack_vertex(&tri.v2, layer));
-                }
-                if !min_y.is_finite() {
-                    min_y = 0.0;
-                    max_y = 0.0;
-                }
-                PackedArenaChunk {
-                    key,
-                    tri_count,
-                    min_y,
-                    max_y,
-                    opaque,
-                    cutout,
-                    trans,
-                }
-            })
-            .collect();
+            for tri in &triangles {
+                min_y = min_y.min(tri.v0.pos.y).min(tri.v1.pos.y).min(tri.v2.pos.y);
+                max_y = max_y.max(tri.v0.pos.y).max(tri.v1.pos.y).max(tri.v2.pos.y);
+                let layer = VulkanContext::texture_layer(tri.texture);
+                let dest = match tri.texture.render_pass() {
+                    TextureRenderPass::Transparent => &mut trans,
+                    TextureRenderPass::Cutout => &mut cutout,
+                    TextureRenderPass::Opaque => &mut opaque,
+                };
+                dest.push(pack_vertex(&tri.v0, layer));
+                dest.push(pack_vertex(&tri.v1, layer));
+                dest.push(pack_vertex(&tri.v2, layer));
+            }
+            if !min_y.is_finite() {
+                min_y = 0.0;
+                max_y = 0.0;
+            }
+            PackedArenaChunk {
+                key,
+                tri_count,
+                min_y,
+                max_y,
+                opaque,
+                cutout,
+                trans,
+            }
+        };
+
+        // DLACZEGO: Avoid waking/waiting on the global rayon pool (which competes with terrain gen
+        // workers) when uploading 1-2 edited chunks; parallelize only larger streaming batches.
+        let packed: Vec<PackedArenaChunk> = if batch.len() <= 2 {
+            batch.into_iter().map(pack_chunk).collect()
+        } else {
+            batch.into_par_iter().map(pack_chunk).collect()
+        };
 
         let mut uploaded = Vec::with_capacity(packed.len());
         let mut evicted = Vec::new();

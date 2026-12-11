@@ -3,12 +3,14 @@
 
 use crate::core::math::Mat4;
 use crate::features::entities::mob::Mob;
-use crate::features::meshing::{NUM_SUBCHUNKS, SUBCHUNK_SIZE};
+use crate::features::meshing::{
+    build_chunk_mesh_from_job, build_chunk_mesh_from_job_limited, NUM_SUBCHUNKS, SUBCHUNK_SIZE,
+};
 use crate::features::player::Camera;
 use crate::features::rendering::atlas::TextureId;
 use crate::features::rendering::chunk_spawn_y_offset;
-use crate::features::world::{DimensionId, CHUNK_SIZE_X, CHUNK_SIZE_Z, World};
-use crate::platform::threading;
+use crate::features::world::{DimensionId, CHUNK_SIZE_X, CHUNK_SIZE_Y, CHUNK_SIZE_Z, World};
+use crate::platform::{capabilities, threading};
 
 use super::clip::{clip_near_ao, orient_screen_triangle, project_to_screen_ao, to_clip_ao};
 use super::portal::{populate_portal_mob_tris, populate_portal_player_tris};
@@ -68,7 +70,7 @@ impl FrustumPlanes {
             min_x,
             min_x + CHUNK_SIZE_X as f32,
             -16.0,
-            66.0,
+            CHUNK_SIZE_Y as f32 + 2.0,
             min_z,
             min_z + CHUNK_SIZE_Z as f32,
         )
@@ -181,6 +183,53 @@ impl Renderer {
         const MAX_IN_FLIGHT_MESH_JOBS: usize = 48;
         const MAX_NEW_MESH_JOBS_PER_FRAME: usize = 24;
         const MAX_GPU_STAGED_MESHES: usize = 64;
+        const MAX_SYNC_URGENT_REMESHES_PER_FRAME: usize = 4;
+
+        let (cam_cx, cam_cz, _, _) = World::world_to_chunk(
+            camera.position.x.floor() as i32,
+            camera.position.z.floor() as i32,
+        );
+
+        // Express lane for player/server block edits (`urgent_dirty`): remesh nearest edits
+        // synchronously in the same frame and push overflow to the urgent AsyncMesher lane.
+        self.dirty_candidates.clear();
+        for (&key, chunk) in &world.chunks {
+            if chunk.urgent_dirty {
+                let dx = (key.0 - cam_cx) as i64;
+                let dz = (key.1 - cam_cz) as i64;
+                self.dirty_candidates.push((0u8, dx * dx + dz * dz, key));
+            }
+        }
+        if !self.dirty_candidates.is_empty() {
+            self.dirty_candidates
+                .sort_unstable_by_key(|&(_, dist_sq, _)| dist_sq);
+            let max_tris = capabilities().max_chunk_mesh_triangles;
+            let urgent_keys: Vec<(i32, i32)> =
+                self.dirty_candidates.iter().map(|&(_, _, k)| k).collect();
+            for (idx, key) in urgent_keys.into_iter().enumerate() {
+                if let Some(chunk) = world.chunks.get_mut(&key) {
+                    chunk.urgent_dirty = false;
+                    chunk.dirty = false;
+                }
+                if let Some(job) = world.create_mesh_job(key) {
+                    if idx < MAX_SYNC_URGENT_REMESHES_PER_FRAME {
+                        self.async_mesher
+                            .record_sync_override(world.active_dimension, key);
+                        self.pending_mesh_keys.remove(&key);
+                        let mesh = match max_tris {
+                            Some(limit) => build_chunk_mesh_from_job_limited(&job, limit),
+                            None => build_chunk_mesh_from_job(&job),
+                        };
+                        self.mesh_cache.insert(key, mesh);
+                    } else if self.async_mesher.submit_urgent_job(job) {
+                        self.pending_mesh_keys.insert(key);
+                    } else if let Some(chunk) = world.chunks.get_mut(&key) {
+                        chunk.urgent_dirty = true;
+                        chunk.dirty = true;
+                    }
+                }
+            }
+        }
 
         let allow_new_unmeshed = !gpu_active || self.mesh_cache.len() < MAX_GPU_STAGED_MESHES;
         let job_budget = MAX_IN_FLIGHT_MESH_JOBS
@@ -189,10 +238,6 @@ impl Renderer {
 
         let frustum = FrustumPlanes::from_view_proj(&view_proj);
         if job_budget > 0 {
-            let (cam_cx, cam_cz, _, _) = World::world_to_chunk(
-                camera.position.x.floor() as i32,
-                camera.position.z.floor() as i32,
-            );
             self.dirty_candidates.clear();
             for (&key, chunk) in &world.chunks {
                 if self.pending_mesh_keys.contains(&key) {
@@ -574,3 +619,24 @@ impl Renderer {
             .aabb_visible(min_x, max_x, min_y, max_y, min_z, max_z)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::math::Vec3;
+
+    #[test]
+    fn frustum_chunk_visible_includes_tall_chunks_above_y66() {
+        let mut cam = Camera::new(Vec3::new(8.0, 96.0, 28.0));
+        cam.yaw = -std::f32::consts::FRAC_PI_2;
+        cam.pitch = 0.0;
+        let view = cam.view_matrix();
+        let proj = cam.projection_matrix(16.0 / 9.0);
+        let frustum = FrustumPlanes::from_view_proj(&proj.mul(&view));
+        assert!(
+            frustum.chunk_visible((0, 0)),
+            "chunk with tall terrain at y=96 must remain visible in 128-height frustum"
+        );
+    }
+}
+

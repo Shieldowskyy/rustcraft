@@ -139,6 +139,8 @@ impl RustCraftApp {
             }
         }
         if let Some(cmd) = self.chat.take_pending_command() {
+            self.chat.close();
+            out.request_capture_mouse = true;
             self.send_session_chat(&cmd);
         }
 
