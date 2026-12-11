@@ -49,8 +49,10 @@ fn safe_structure_tp_y(
         StructureKind::Galleon => (base_y + 26).min(MAX_SAFE_TP_Y),
         // Shipwreck broken mast reaches ~8 blocks above sea level (`y = 20`)
         StructureKind::Shipwreck => (base_y + 14).min(MAX_SAFE_TP_Y),
-        // Floating Island birch tree / cottage reach ~7 blocks above `top_y`
-        StructureKind::FloatingIsland => (base_y + 12).min(MAX_SAFE_TP_Y),
+        // 2x2 Grand Ruins bell tower / ziggurat reach ~13 blocks above `base_y`
+        StructureKind::GrandRuin => (base_y.max(20) + 18).min(MAX_SAFE_TP_Y),
+        // Floating Island AlpineCrag / CherryTerrace trees reach ~10 blocks above `top_y`
+        StructureKind::FloatingIsland => (base_y + 14).min(MAX_SAFE_TP_Y),
         // Submerged Coral Ruin (`y = 4..12`) -> arrive cleanly above ocean level (`y = 20`)
         StructureKind::CoralRuin => (base_y.max(20) + 6).min(MAX_SAFE_TP_Y),
         // Underground Overworld structures -> arrive above surface terrain directly overhead

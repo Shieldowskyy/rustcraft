@@ -45,12 +45,13 @@ pub use constants::{
 };
 pub use dimension::{DimensionId, DimensionStorage};
 pub use gen::{
-    floating_island_in_region, galleon_in_region, get_biome_at, get_height_at,
-    locate_nearest_structure, overworld_castle_in_region, rether_castle_in_region,
-    rether_fortress_in_region, village_in_region, BiomeQuery, BiomeSearchJob, BiomeSearchStep,
-    LocatedPoint, StructureKind, ALL_BIOME_IDS, ALL_STRUCTURE_IDS, DEFAULT_BIOME_RADIUS_BLOCKS,
-    DEFAULT_STRUCTURE_RADIUS_CHUNKS, GALLEON_REGION_CHUNKS, RETHER_CASTLE_BASE_Y,
-    RETHER_CASTLE_REGION_CHUNKS,
+    floating_island_in_region, floating_island_variant, galleon_in_region, get_biome_at,
+    get_height_at, grand_ruin_in_region, locate_nearest_structure, overworld_castle_in_region,
+    rether_castle_in_region, rether_fortress_in_region, village_in_region, BiomeQuery,
+    BiomeSearchJob, BiomeSearchStep, FloatingIslandVariant, GrandRuinStyle, LocatedPoint,
+    StructureKind, ALL_BIOME_IDS, ALL_STRUCTURE_IDS, DEFAULT_BIOME_RADIUS_BLOCKS,
+    DEFAULT_STRUCTURE_RADIUS_CHUNKS, GALLEON_REGION_CHUNKS, GRAND_RUIN_REGION_CHUNKS,
+    RETHER_CASTLE_BASE_Y, RETHER_CASTLE_REGION_CHUNKS,
 };
 pub use portals::{
     ray_hits_quad_segment, PortalAxis, PortalFrame, PortalLink, PortalRenderView,

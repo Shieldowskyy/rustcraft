@@ -6,8 +6,11 @@ mod castle_dungeon;
 mod castle_keep;
 mod castle_outer;
 mod floating_island;
+mod floating_island_landmarks;
 mod galleon;
 mod galleon_rigging;
+mod grand_ruins;
+mod grand_ruins_wild;
 pub mod locate;
 mod rether;
 mod rether_castle;
@@ -21,8 +24,12 @@ mod village;
 mod village_buildings;
 
 pub use castle::{overworld_castle_in_region, CastleStyle, CASTLE_REGION_CHUNKS};
-pub use floating_island::{floating_island_in_region, FLOATING_ISLAND_REGION_CHUNKS};
+pub use floating_island::{
+    floating_island_in_region, floating_island_variant, FloatingIslandVariant,
+    FLOATING_ISLAND_REGION_CHUNKS,
+};
 pub use galleon::{galleon_in_region, GalleonStyle, GALLEON_REGION_CHUNKS};
+pub use grand_ruins::{grand_ruin_in_region, GrandRuinStyle, GRAND_RUIN_REGION_CHUNKS};
 pub use locate::{
     locate_nearest_structure, structure_at_chunk, village_in_region, BiomeQuery, BiomeSearchJob,
     BiomeSearchStep, LocatedPoint, StructureKind, ALL_BIOME_IDS, ALL_STRUCTURE_IDS,
@@ -50,6 +57,7 @@ use super::dimension::DimensionId;
 use castle::{castle_chunk_part, place_overworld_castle_chunk};
 use floating_island::place_floating_island;
 use galleon::{galleon_chunk_part, place_galleon_chunk};
+use grand_ruins::{grand_ruin_chunk_part, place_grand_ruin_chunk};
 use structures::{
     place_cave_dungeon_ruin, place_coral_ruin, place_desert_buried_ruin, place_desert_well,
     place_forest_cabin, place_frozen_ruin, place_mountain_shrine, place_overgrown_temple_ruin,
@@ -57,7 +65,10 @@ use structures::{
 };
 use structures_extra::{
     place_abandoned_camp, place_darkstone_monolith, place_desert_colonnade, place_mossy_aqueduct,
-    place_ruined_watchtower, place_shipwreck, place_sunken_swamp_ruin, SHIPWRECK_CHANCE_MOD,
+    place_ruined_watchtower, place_shipwreck, place_sunken_swamp_ruin, ABANDONED_CAMP_MOD,
+    CAVE_DUNGEON_RUIN_MOD, CORAL_RUIN_MOD, DARKSTONE_MONOLITH_MOD, DESERT_BURIED_RUIN_MOD,
+    DESERT_COLONNADE_MOD, FROZEN_RUIN_MOD, MOSSY_AQUEDUCT_MOD, OVERGROWN_TEMPLE_RUIN_MOD,
+    RUINED_WATCHTOWER_MOD, SHIPWRECK_CHANCE_MOD, STONE_RUINS_MOD, SUNKEN_SWAMP_RUIN_MOD,
 };
 use terrain::{hash_coords_3d, sample_column_at};
 use trees::{
@@ -101,6 +112,7 @@ impl Chunk {
             CavernShrine(i32, i32, i32),
             Castle(i32, i32, i32, CastleStyle),
             Galleon(i32, i32, GalleonStyle),
+            GrandRuin(i32, i32, i32, GrandRuinStyle),
         }
 
         let (center_wx, center_wz) = (cx * CHUNK_SIZE_X + 8, cz * CHUNK_SIZE_Z + 8);
@@ -138,42 +150,45 @@ impl Chunk {
         } else if let Some(comp) = village_comp {
             structure = Some(Structure::Village(8, v_height, 8, v_biome, comp));
             struct_exclusion = (0, 16, 0, 16);
+        } else if let Some((rdx, rdz, r_by, r_style)) = grand_ruin_chunk_part(cx, cz, seed) {
+            structure = Some(Structure::GrandRuin(rdx, r_by, rdz, r_style));
+            struct_exclusion = (0, 16, 0, 16);
         } else if center_height > 22 && center_height < CHUNK_SIZE_Y - 16 {
             let is_desert = matches!(c_biome, Biome::Desert | Biome::Badlands | Biome::Mesa | Biome::MesaPlateau | Biome::MesaPlateauForest | Biome::MesaBryce);
             if is_desert && chunk_hash % 71 == 0 {
                 structure = Some(Structure::DesertWell(8, center_height, 8));
                 struct_exclusion = (4, 12, 4, 12);
-            } else if is_desert && chunk_hash % 181 == 0 {
+            } else if is_desert && chunk_hash % DESERT_BURIED_RUIN_MOD == 0 {
                 structure = Some(Structure::DesertBuriedRuin(8, center_height, 8));
                 struct_exclusion = (3, 13, 3, 13);
-            } else if is_desert && chunk_hash % 193 == 0 {
+            } else if is_desert && chunk_hash % DESERT_COLONNADE_MOD == 0 {
                 structure = Some(Structure::DesertColonnade(8, center_height, 8));
                 struct_exclusion = (3, 13, 3, 13);
             } else if matches!(c_biome, Biome::Mountain | Biome::JaggedPeaks | Biome::SnowySlopes | Biome::AlpinePeaks | Biome::MountainForest) && chunk_hash % 59 == 0 {
                 structure = Some(Structure::MountainShrine(8, center_height, 8));
                 struct_exclusion = (3, 13, 3, 13);
-            } else if matches!(c_biome, Biome::Mountain | Biome::AlpinePeaks | Biome::MountainForest | Biome::Amplified) && chunk_hash % 149 == 0 {
+            } else if matches!(c_biome, Biome::Mountain | Biome::AlpinePeaks | Biome::MountainForest | Biome::Amplified) && chunk_hash % DARKSTONE_MONOLITH_MOD == 0 {
                 structure = Some(Structure::DarkstoneMonolith(8, center_height, 8));
                 struct_exclusion = (3, 13, 3, 13);
-            } else if matches!(c_biome, Biome::FrozenPeaks | Biome::SnowyTundra | Biome::IceSpikes | Biome::SnowyTaiga) && chunk_hash % 189 == 0 {
+            } else if matches!(c_biome, Biome::FrozenPeaks | Biome::SnowyTundra | Biome::IceSpikes | Biome::SnowyTaiga) && chunk_hash % FROZEN_RUIN_MOD == 0 {
                 structure = Some(Structure::FrozenRuin(8, center_height, 8));
                 struct_exclusion = (3, 13, 3, 13);
-            } else if matches!(c_biome, Biome::Jungle | Biome::JungleEdge | Biome::DarkForest | Biome::Swamp) && chunk_hash % 201 == 0 {
+            } else if matches!(c_biome, Biome::Jungle | Biome::JungleEdge | Biome::DarkForest | Biome::Swamp) && chunk_hash % OVERGROWN_TEMPLE_RUIN_MOD == 0 {
                 structure = Some(Structure::OvergrownTempleRuin(8, center_height, 8));
                 struct_exclusion = (3, 13, 3, 13);
-            } else if c_biome == Biome::Swamp && chunk_hash % 113 == 0 {
+            } else if c_biome == Biome::Swamp && chunk_hash % SUNKEN_SWAMP_RUIN_MOD == 0 {
                 structure = Some(Structure::SunkenSwampRuin(8, center_height, 8));
                 struct_exclusion = (3, 13, 3, 13);
-            } else if matches!(c_biome, Biome::Mountain | Biome::SnowyTundra | Biome::Taiga | Biome::MountainForest) && chunk_hash % 219 == 0 {
+            } else if matches!(c_biome, Biome::Mountain | Biome::SnowyTundra | Biome::Taiga | Biome::MountainForest) && chunk_hash % STONE_RUINS_MOD == 0 {
                 structure = Some(Structure::StoneRuins(8, center_height, 8));
                 struct_exclusion = (3, 13, 3, 13);
-            } else if matches!(c_biome, Biome::Plains | Biome::SunflowerPlains | Biome::Meadow | Biome::Savanna | Biome::Forest | Biome::BirchForest) && chunk_hash % 139 == 0 {
+            } else if matches!(c_biome, Biome::Plains | Biome::SunflowerPlains | Biome::Meadow | Biome::Savanna | Biome::Forest | Biome::BirchForest) && chunk_hash % RUINED_WATCHTOWER_MOD == 0 {
                 structure = Some(Structure::RuinedWatchtower(8, center_height, 8));
                 struct_exclusion = (4, 12, 4, 12);
-            } else if matches!(c_biome, Biome::Plains | Biome::Forest | Biome::Meadow | Biome::Jungle | Biome::BirchForest) && chunk_hash % 167 == 0 {
+            } else if matches!(c_biome, Biome::Plains | Biome::Forest | Biome::Meadow | Biome::Jungle | Biome::BirchForest) && chunk_hash % MOSSY_AQUEDUCT_MOD == 0 {
                 structure = Some(Structure::MossyAqueduct(8, center_height, 8));
                 struct_exclusion = (2, 14, 5, 11);
-            } else if matches!(c_biome, Biome::Plains | Biome::Taiga | Biome::Savanna | Biome::Forest | Biome::BirchForest | Biome::MountainForest) && chunk_hash % 157 == 0 {
+            } else if matches!(c_biome, Biome::Plains | Biome::Taiga | Biome::Savanna | Biome::Forest | Biome::BirchForest | Biome::MountainForest) && chunk_hash % ABANDONED_CAMP_MOD == 0 {
                 structure = Some(Structure::AbandonedCamp(8, center_height, 8));
                 struct_exclusion = (3, 13, 4, 12);
             } else if matches!(c_biome, Biome::Forest | Biome::FlowerForest | Biome::AutumnForest | Biome::DarkForest | Biome::BirchForest | Biome::MegaTaiga | Biome::MountainForest) && chunk_hash % 79 == 0 {
@@ -184,7 +199,7 @@ impl Chunk {
         if structure.is_none() && matches!(c_biome, Biome::Ocean | Biome::DeepOcean) && chunk_hash % SHIPWRECK_CHANCE_MOD == 0 {
             structure = Some(Structure::Shipwreck(8, 20, 8));
             struct_exclusion = (2, 14, 4, 12);
-        } else if structure.is_none() && c_biome == Biome::DeepOcean && (4..12).contains(&center_height) && chunk_hash % 159 == 0 {
+        } else if structure.is_none() && c_biome == Biome::DeepOcean && (4..12).contains(&center_height) && chunk_hash % CORAL_RUIN_MOD == 0 {
             structure = Some(Structure::CoralRuin(8, center_height, 8));
             struct_exclusion = (4, 12, 4, 12);
         }
@@ -195,7 +210,7 @@ impl Chunk {
                 structure = Some(Structure::UndergroundCrypt(8, 10 + (chunk_hash % 9) as i32, 8));
             } else if chunk_hash % 223 == 0 {
                 structure = Some(Structure::CavernShrine(8, 12 + (chunk_hash % 9) as i32, 8));
-            } else if chunk_hash % 237 == 0 {
+            } else if chunk_hash % CAVE_DUNGEON_RUIN_MOD == 0 {
                 structure = Some(Structure::CaveDungeonRuin(8, 10 + (chunk_hash % 8) as i32, 8));
             }
         }
@@ -581,6 +596,9 @@ impl Chunk {
                 }
                 Structure::Galleon(dx, sea_y, style) => {
                     place_galleon_chunk(&mut blocks, &mut fluid_meta, dx, sea_y, style)
+                }
+                Structure::GrandRuin(dx, y, dz, style) => {
+                    place_grand_ruin_chunk(&mut blocks, dx, dz, y, style, seed)
                 }
             }
         }

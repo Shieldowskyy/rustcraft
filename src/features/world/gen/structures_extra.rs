@@ -7,8 +7,23 @@ use super::structures::place_sunken_lava_basin;
 use super::terrain::{fill_box, hash_coords_3d, set_blk};
 use super::trees::place_trunk;
 
-/// Ocean chunk hash modulus for regular Abandoned Shipwrecks (`1 / 421` ocean chunks, ~3.2x rarer than 131).
-pub(super) const SHIPWRECK_CHANCE_MOD: u32 = 421;
+/// Ocean chunk hash modulus for regular Abandoned Shipwrecks (`1 / 1103` ocean chunks, ~2.6x rarer than 421).
+pub(super) const SHIPWRECK_CHANCE_MOD: u32 = 1103;
+
+/// Shared per-chunk hash moduli for surface/ocean/cave ruins (all distinct primes, ~3.3x-4.2x rarer
+/// than legacy 113..237 values so ruins feel like genuine discoveries instead of cluttering every view).
+pub(super) const DESERT_BURIED_RUIN_MOD: u32 = 641;
+pub(super) const DESERT_COLONNADE_MOD: u32 = 677;
+pub(super) const DARKSTONE_MONOLITH_MOD: u32 = 569;
+pub(super) const FROZEN_RUIN_MOD: u32 = 653;
+pub(super) const OVERGROWN_TEMPLE_RUIN_MOD: u32 = 701;
+pub(super) const SUNKEN_SWAMP_RUIN_MOD: u32 = 487;
+pub(super) const STONE_RUINS_MOD: u32 = 719;
+pub(super) const RUINED_WATCHTOWER_MOD: u32 = 593;
+pub(super) const MOSSY_AQUEDUCT_MOD: u32 = 613;
+pub(super) const ABANDONED_CAMP_MOD: u32 = 547;
+pub(super) const CORAL_RUIN_MOD: u32 = 521;
+pub(super) const CAVE_DUNGEON_RUIN_MOD: u32 = 499;
 
 /// Stamps an abandoned wooden shipwreck on Ocean/DeepOcean waters around sea level (`y = 20`).
 pub(super) fn place_shipwreck(blocks: &mut [u8], cx: i32, sea_y: i32, cz: i32, seed: u32) {

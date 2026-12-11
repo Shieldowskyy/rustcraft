@@ -7,13 +7,19 @@ use super::super::dimension::DimensionId;
 use super::castle::{castle_chunk_part, overworld_castle_in_region, CASTLE_REGION_CHUNKS};
 use super::floating_island::{floating_island_in_region, FLOATING_ISLAND_REGION_CHUNKS};
 use super::galleon::{galleon_chunk_part, galleon_in_region, GALLEON_REGION_CHUNKS};
+use super::grand_ruins::{grand_ruin_chunk_part, grand_ruin_in_region, GRAND_RUIN_REGION_CHUNKS};
 use super::rether_castle::{
     rether_castle_chunk_part, rether_castle_in_region, RETHER_CASTLE_REGION_CHUNKS,
 };
 use super::rether_structures::{
     rether_fortress_chunk_part, rether_fortress_in_region, RETHER_FORTRESS_REGION_CHUNKS,
 };
-use super::structures_extra::SHIPWRECK_CHANCE_MOD;
+use super::structures_extra::{
+    ABANDONED_CAMP_MOD, CAVE_DUNGEON_RUIN_MOD, CORAL_RUIN_MOD, DARKSTONE_MONOLITH_MOD,
+    DESERT_BURIED_RUIN_MOD, DESERT_COLONNADE_MOD, FROZEN_RUIN_MOD, MOSSY_AQUEDUCT_MOD,
+    OVERGROWN_TEMPLE_RUIN_MOD, RUINED_WATCHTOWER_MOD, SHIPWRECK_CHANCE_MOD, STONE_RUINS_MOD,
+    SUNKEN_SWAMP_RUIN_MOD,
+};
 use super::terrain::{get_biome_at, get_height_at, hash_coords};
 use super::village::{is_village_biome, village_layout_component};
 
@@ -45,6 +51,7 @@ pub enum StructureKind {
     UndergroundCrypt,
     CavernShrine,
     Castle,
+    GrandRuin,
     FloatingIsland,
     RetherFortress,
     RetherCastle,
@@ -73,6 +80,7 @@ pub const ALL_STRUCTURE_IDS: &[&str] = &[
     "underground_crypt",
     "cavern_shrine",
     "castle",
+    "grand_ruin",
     "floating_island",
     "rether_fortress",
     "rether_castle",
@@ -103,6 +111,7 @@ impl StructureKind {
             Self::UndergroundCrypt => "underground_crypt",
             Self::CavernShrine => "cavern_shrine",
             Self::Castle => "castle",
+            Self::GrandRuin => "grand_ruin",
             Self::FloatingIsland => "floating_island",
             Self::RetherFortress => "rether_fortress",
             Self::RetherCastle => "rether_castle",
@@ -143,6 +152,8 @@ impl StructureKind {
             "underground_crypt" | "crypt" | "catacomb" => Some(Self::UndergroundCrypt),
             "cavern_shrine" => Some(Self::CavernShrine),
             "castle" | "grand_castle" | "zamek" => Some(Self::Castle),
+            "grand_ruin" | "grand_ruins" | "large_ruin" | "large_ruins" | "big_ruin"
+            | "wielkie_ruiny" | "duze_ruiny" => Some(Self::GrandRuin),
             "floating_island" | "sky_island" | "wyspa" => Some(Self::FloatingIsland),
             "rether_fortress" | "fortress" | "twierdza" => Some(Self::RetherFortress),
             "rether_castle" | "abandoned_rether_castle" => Some(Self::RetherCastle),
@@ -392,6 +403,14 @@ pub fn structure_at_chunk(
                     ));
                 }
             }
+            if let Some((rdx, rdz, r_by, _)) = grand_ruin_chunk_part(cx, cz, seed) {
+                return Some((
+                    StructureKind::GrandRuin,
+                    (cx - rdx) * CHUNK_SIZE_X + 8,
+                    r_by,
+                    (cz - rdz) * CHUNK_SIZE_Z + 8,
+                ));
+            }
             let fi_rx = cx.div_euclid(FLOATING_ISLAND_REGION_CHUNKS);
             let fi_rz = cz.div_euclid(FLOATING_ISLAND_REGION_CHUNKS);
             if let Some((fi_cx, fi_cz, fi_y, _)) = floating_island_in_region(fi_rx, fi_rz, seed) {
@@ -424,9 +443,9 @@ pub fn structure_at_chunk(
                 );
                 if is_desert && chunk_hash % 71 == 0 {
                     found = Some((StructureKind::DesertWell, center_height));
-                } else if is_desert && chunk_hash % 181 == 0 {
+                } else if is_desert && chunk_hash % DESERT_BURIED_RUIN_MOD == 0 {
                     found = Some((StructureKind::DesertBuriedRuin, center_height));
-                } else if is_desert && chunk_hash % 193 == 0 {
+                } else if is_desert && chunk_hash % DESERT_COLONNADE_MOD == 0 {
                     found = Some((StructureKind::DesertColonnade, center_height));
                 } else if matches!(
                     c_biome,
@@ -441,27 +460,27 @@ pub fn structure_at_chunk(
                 } else if matches!(
                     c_biome,
                     Biome::Mountain | Biome::AlpinePeaks | Biome::MountainForest | Biome::Amplified
-                ) && chunk_hash % 149 == 0
+                ) && chunk_hash % DARKSTONE_MONOLITH_MOD == 0
                 {
                     found = Some((StructureKind::DarkstoneMonolith, center_height));
                 } else if matches!(
                     c_biome,
                     Biome::FrozenPeaks | Biome::SnowyTundra | Biome::IceSpikes | Biome::SnowyTaiga
-                ) && chunk_hash % 189 == 0
+                ) && chunk_hash % FROZEN_RUIN_MOD == 0
                 {
                     found = Some((StructureKind::FrozenRuin, center_height));
                 } else if matches!(
                     c_biome,
                     Biome::Jungle | Biome::JungleEdge | Biome::DarkForest | Biome::Swamp
-                ) && chunk_hash % 201 == 0
+                ) && chunk_hash % OVERGROWN_TEMPLE_RUIN_MOD == 0
                 {
                     found = Some((StructureKind::OvergrownTempleRuin, center_height));
-                } else if c_biome == Biome::Swamp && chunk_hash % 113 == 0 {
+                } else if c_biome == Biome::Swamp && chunk_hash % SUNKEN_SWAMP_RUIN_MOD == 0 {
                     found = Some((StructureKind::SunkenSwampRuin, center_height));
                 } else if matches!(
                     c_biome,
                     Biome::Mountain | Biome::SnowyTundra | Biome::Taiga | Biome::MountainForest
-                ) && chunk_hash % 219 == 0
+                ) && chunk_hash % STONE_RUINS_MOD == 0
                 {
                     found = Some((StructureKind::StoneRuins, center_height));
                 } else if matches!(
@@ -472,13 +491,13 @@ pub fn structure_at_chunk(
                         | Biome::Savanna
                         | Biome::Forest
                         | Biome::BirchForest
-                ) && chunk_hash % 139 == 0
+                ) && chunk_hash % RUINED_WATCHTOWER_MOD == 0
                 {
                     found = Some((StructureKind::RuinedWatchtower, center_height));
                 } else if matches!(
                     c_biome,
                     Biome::Plains | Biome::Forest | Biome::Meadow | Biome::Jungle | Biome::BirchForest
-                ) && chunk_hash % 167 == 0
+                ) && chunk_hash % MOSSY_AQUEDUCT_MOD == 0
                 {
                     found = Some((StructureKind::MossyAqueduct, center_height));
                 } else if matches!(
@@ -489,7 +508,7 @@ pub fn structure_at_chunk(
                         | Biome::Forest
                         | Biome::BirchForest
                         | Biome::MountainForest
-                ) && chunk_hash % 157 == 0
+                ) && chunk_hash % ABANDONED_CAMP_MOD == 0
                 {
                     found = Some((StructureKind::AbandonedCamp, center_height));
                 } else if matches!(
@@ -514,7 +533,7 @@ pub fn structure_at_chunk(
             } else if found.is_none()
                 && c_biome == Biome::DeepOcean
                 && (4..12).contains(&center_height)
-                && chunk_hash % 159 == 0
+                && chunk_hash % CORAL_RUIN_MOD == 0
             {
                 found = Some((StructureKind::CoralRuin, center_height));
             }
@@ -525,7 +544,7 @@ pub fn structure_at_chunk(
                     found = Some((StructureKind::UndergroundCrypt, 10 + (chunk_hash % 9) as i32));
                 } else if chunk_hash % 223 == 0 {
                     found = Some((StructureKind::CavernShrine, 12 + (chunk_hash % 9) as i32));
-                } else if chunk_hash % 237 == 0 {
+                } else if chunk_hash % CAVE_DUNGEON_RUIN_MOD == 0 {
                     found = Some((StructureKind::CaveDungeon, 10 + (chunk_hash % 8) as i32));
                 }
             }
@@ -624,6 +643,17 @@ pub fn locate_nearest_structure(
             CASTLE_REGION_CHUNKS,
             &mut best,
             |rx, rz| overworld_castle_in_region(rx, rz, seed).map(|(cx, cz, y, _)| (cx, cz, y)),
+        ),
+        StructureKind::GrandRuin => search_region_grid(
+            origin_x,
+            origin_z,
+            origin_cx,
+            origin_cz,
+            max_radius_chunks,
+            max_dist_sq,
+            GRAND_RUIN_REGION_CHUNKS,
+            &mut best,
+            |rx, rz| grand_ruin_in_region(rx, rz, seed).map(|(cx, cz, y, _)| (cx, cz, y)),
         ),
         StructureKind::FloatingIsland => search_region_grid(
             origin_x,
@@ -924,6 +954,15 @@ mod tests {
             0,
             seed,
             StructureKind::Castle,
+            DEFAULT_STRUCTURE_RADIUS_CHUNKS,
+        )
+        .is_some());
+        assert!(locate_nearest_structure(
+            DimensionId::Overworld,
+            0,
+            0,
+            seed,
+            StructureKind::GrandRuin,
             DEFAULT_STRUCTURE_RADIUS_CHUNKS,
         )
         .is_some());
