@@ -51,10 +51,10 @@ pub(super) struct BtContext<'a, W: MobWorldView + ?Sized> {
 /// Runs a priority `Selector` over ordered behavior branches, returning on the first branch
 /// that succeeds or is actively running (`BtStatus::Success | BtStatus::Running`).
 #[inline]
-pub(super) fn bt_selector<M, C>(
+pub(super) fn bt_selector<M, W: MobWorldView + ?Sized>(
     mob: &mut M,
-    ctx: &mut C,
-    branches: &[fn(&mut M, &mut C) -> BtStatus],
+    ctx: &mut BtContext<'_, W>,
+    branches: &[for<'a, 'b, 'c> fn(&'a mut M, &'b mut BtContext<'c, W>) -> BtStatus],
 ) -> BtStatus {
     for branch in branches {
         let status = branch(mob, ctx);
