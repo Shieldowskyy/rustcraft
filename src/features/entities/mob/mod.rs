@@ -7,6 +7,7 @@ mod ai_golem;
 mod ai_villager;
 mod ai_villager_chat;
 mod ai_villager_social;
+mod behavior_tree;
 mod combat;
 mod constants;
 mod drops;
@@ -15,6 +16,7 @@ mod manager;
 mod models;
 mod models_hostile;
 mod models_passive;
+mod pathfinding;
 mod spawning;
 mod sound_cue;
 mod state;
@@ -73,6 +75,7 @@ impl MobWorldView for World {
     }
 }
 
+pub use behavior_tree::MobGoal;
 pub use kind::MobKind;
 pub use manager::{MobDrop, MobManager, MobPlayerContext};
 pub use models::{emit_mob_boxes, MobBox};

@@ -79,6 +79,38 @@ impl Mob {
             self.panic_timer = (self.panic_timer - dt).max(0.0);
         }
 
+        // Intelligent village NPCs (`Villager`, `IronGolem`, `FallenGuardian`) run a unified
+        // priority Behavior Tree + 3D voxel A* pathfinder instead of ad-hoc wander flags.
+        if matches!(
+            self.kind,
+            MobKind::Villager | MobKind::IronGolem | MobKind::FallenGuardian
+        ) {
+            let mut bt_ctx = super::behavior_tree::BtContext {
+                dt,
+                world,
+                rng,
+                player_pos,
+                player_held,
+            };
+            let urgent_speed = if self.kind == MobKind::Villager {
+                let handled = self.tick_villager_behavior_tree(&mut bt_ctx);
+                if !handled {
+                    self.update_idle_or_panic_wander(dt, world, bt_ctx.rng, player_pos);
+                }
+                matches!(self.active_goal, super::behavior_tree::MobGoal::Shelter { .. })
+                    && self.ai_state_is_moving
+            } else {
+                self.tick_golem_behavior_tree(&mut bt_ctx);
+                matches!(
+                    self.active_goal,
+                    super::behavior_tree::MobGoal::CombatChase { .. }
+                ) && self.ai_state_is_moving
+            };
+
+            self.advance_ground_locomotion(dt, world, in_water, urgent_speed, false, false);
+            return;
+        }
+
         let close_target = player_pos.is_some_and(|p| {
             let dx = p.x - self.pos.x;
             let dz = p.z - self.pos.z;
@@ -90,8 +122,6 @@ impl Mob {
             false
         };
 
-        let villager_sheltering = self.update_villager_shelter_ai(dt, world);
-
         let pursuing_player = if seeking_shade && !self.is_in_shade(world) {
             false
         } else {
@@ -99,34 +129,11 @@ impl Mob {
         };
         let spider_seeking_dark = self.update_spider_darkness_ai(dt, world, pursuing_player);
         let (following_player, returning_home, skittish_avoiding, talking_to_player) =
-            if villager_sheltering {
-                (false, false, false, false)
-            } else {
-                self.update_passive_social_ai(player_pos, player_held)
-            };
-
-        let villager_social_or_routine = if self.kind == MobKind::Villager
-            && !villager_sheltering
-            && !following_player
-            && !returning_home
-            && !talking_to_player
-            && self.panic_timer <= 0.0
-        {
-            if self.talk_partner_id.is_some() && self.talk_timer > 0.0 {
-                // Active conversation is driven by `ai_villager_social::coordinate_villager_conversations`.
-                true
-            } else {
-                self.update_villager_routine_ai(dt, world, rng)
-            }
-        } else {
-            false
-        };
+            self.update_passive_social_ai(player_pos, player_held);
 
         if !pursuing_player
             && !seeking_shade
             && !spider_seeking_dark
-            && !villager_sheltering
-            && !villager_social_or_routine
             && !following_player
             && !skittish_avoiding
             && !returning_home
@@ -152,8 +159,7 @@ impl Mob {
             in_water,
             pursuing_player
                 || (seeking_shade && self.ai_state_is_moving)
-                || (spider_seeking_dark && self.ai_state_is_moving)
-                || (villager_sheltering && self.ai_state_is_moving),
+                || (spider_seeking_dark && self.ai_state_is_moving),
             skittish_avoiding,
             seeking_shade && self.ai_state_is_moving,
         );
@@ -171,6 +177,9 @@ impl Mob {
         }
         if self.talk_cooldown > 0.0 {
             self.talk_cooldown = (self.talk_cooldown - dt).max(0.0);
+        }
+        if self.path_replan_timer > 0.0 {
+            self.path_replan_timer = (self.path_replan_timer - dt).max(0.0);
         }
         if self.is_baby {
             self.age += dt;
@@ -402,14 +411,6 @@ impl Mob {
         rng: &mut u32,
         player_pos: Option<Vec3>,
     ) {
-        if matches!(self.kind, MobKind::IronGolem | MobKind::FallenGuardian)
-            && self.panic_timer <= 0.0
-        {
-            if self.update_golem_patrol_ai(dt, world, rng) {
-                return;
-            }
-        }
-
         self.ai_timer -= dt;
         if self.ai_timer > 0.0 {
             return;
@@ -465,9 +466,16 @@ impl Mob {
         skittish_avoiding: bool,
         fleeing_sun: bool,
     ) {
+        let using_astar_path = self.has_active_path();
         let mut navigation_blocked = false;
         let mut steer_yaw = self.target_yaw;
-        if self.on_ground && self.ai_state_is_moving && self.eat_grass_timer <= 0.0 {
+        // DLACZEGO: Gdy mob podąża za ścieżką A* (już zwalidowaną w 3D pod AABB, drzwi i studnie),
+        // pomijamy odchylanie raycastem `navigation_yaw`, które wcześniej powodowało odbijanie od rogów i krążenie.
+        if self.on_ground
+            && self.ai_state_is_moving
+            && self.eat_grass_timer <= 0.0
+            && !using_astar_path
+        {
             if let Some(yaw) = self.navigation_yaw(world, self.target_yaw) {
                 steer_yaw = yaw;
             } else {
@@ -478,10 +486,25 @@ impl Mob {
             }
         }
 
-        let turn_speed = if self.panic_timer > 0.0 || pursuing_player { 10.0 } else { 4.0 };
+        let turn_speed = if using_astar_path || self.panic_timer > 0.0 || pursuing_player {
+            12.0
+        } else {
+            6.5
+        };
         self.yaw += wrap_angle_delta(steer_yaw - self.yaw) * (turn_speed * dt).min(1.0);
 
-        let move_speed = if navigation_blocked || self.eat_grass_timer > 0.0 {
+        // DLACZEGO: Zmniejszenie prędkości przy dużym błędzie kąta (`> 0.55 rad`) sprawia, że mob
+        // najpierw obraca się przodem do waypointu zamiast zataczać kółko o promieniu v/ω na jednym bloku.
+        let heading_err = wrap_angle_delta(steer_yaw - self.yaw).abs();
+        let turn_throttle = if heading_err > 1.15 {
+            0.08
+        } else if heading_err > 0.55 {
+            0.50
+        } else {
+            1.0
+        };
+
+        let base_speed = if navigation_blocked || self.eat_grass_timer > 0.0 {
             0.0
         } else if self.panic_timer > 0.0 {
             5.4
@@ -494,6 +517,7 @@ impl Mob {
         } else {
             0.0
         };
+        let move_speed = base_speed * turn_throttle;
 
         // DLACZEGO: Oparzenia słoneczne ustawiają `hurt_timer` bez knockbacku; gdyby hamowały ruch
         // przy `fleeing_sun`, płonące moby nie byłyby w stanie dobiec do pobliskiego cienia.
@@ -501,8 +525,13 @@ impl Mob {
             self.velocity.x *= (1.0 - 3.0 * dt).max(0.0);
             self.velocity.z *= (1.0 - 3.0 * dt).max(0.0);
         } else if self.on_ground {
-            let forward = Vec3::new(self.yaw.sin(), 0.0, self.yaw.cos());
-            let accel = if self.ai_state_is_moving || pursuing_player { 12.0 } else { 16.0 };
+            let move_yaw = if using_astar_path && heading_err <= 0.75 {
+                steer_yaw
+            } else {
+                self.yaw
+            };
+            let forward = Vec3::new(move_yaw.sin(), 0.0, move_yaw.cos());
+            let accel = if self.ai_state_is_moving || pursuing_player { 14.0 } else { 16.0 };
             self.velocity.x += (forward.x * move_speed - self.velocity.x) * (accel * dt).min(1.0);
             self.velocity.z += (forward.z * move_speed - self.velocity.z) * (accel * dt).min(1.0);
         } else {

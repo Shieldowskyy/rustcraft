@@ -1409,7 +1409,9 @@ fn iron_golem_does_not_endlessly_jump_or_spin_on_wall_obstacle() {
         let g = manager.mobs.iter_mut().find(|m| m.id == id).unwrap();
         g.on_ground = true;
         g.home_pos = Some(Vec3::new(8.2, 21.0, 8.5));
-        g.patrol_target = Some(Vec3::new(13.0, 21.0, 8.5));
+        g.active_goal = super::behavior_tree::MobGoal::Patrol {
+            target: Vec3::new(13.0, 21.0, 8.5),
+        };
         g.progress_anchor = g.pos;
         g.ai_timer = 8.0;
     }
@@ -1444,6 +1446,62 @@ fn iron_golem_does_not_endlessly_jump_or_spin_on_wall_obstacle() {
         yaw_flips < 8,
         "Iron Golem must steer cleanly without spinning/oscillating (yaw_flips={})",
         yaw_flips
+    );
+}
+
+#[test]
+fn iron_golem_and_villager_pathfind_around_wall_without_circling() {
+    let mut world = flat_chunk_world(105, 20, BlockId::Grass);
+    world.time_of_day = 180.0;
+    // Build a 3-block-tall wall at x=8, z=6..=10 (open passage around z<=5 or z>=11).
+    for z in 6..=10 {
+        for y in 21..=23 {
+            world.set_block(IVec3::new(8, y, z), BlockId::Stone);
+        }
+    }
+
+    let mut manager = MobManager::new();
+    let golem_id = manager.spawn_mob(MobKind::IronGolem, Vec3::new(5.5, 21.0, 8.5));
+    let villager_id = manager.spawn_mob(MobKind::Villager, Vec3::new(5.5, 21.0, 7.5));
+    {
+        let g = manager.mobs.iter_mut().find(|m| m.id == golem_id).unwrap();
+        g.on_ground = true;
+        g.home_pos = Some(Vec3::new(8.5, 21.0, 8.5));
+        g.active_goal = super::behavior_tree::MobGoal::Patrol {
+            target: Vec3::new(11.5, 21.0, 8.5),
+        };
+        let v = manager.mobs.iter_mut().find(|m| m.id == villager_id).unwrap();
+        v.on_ground = true;
+        v.home_pos = Some(Vec3::new(8.5, 21.0, 8.5));
+        v.routine_target = Some(Vec3::new(11.5, 21.0, 8.5));
+        v.routine_timer = 0.0;
+        v.talk_cooldown = 99.0;
+    }
+
+    let mut golem_crossed = false;
+    let mut villager_crossed = false;
+    for _ in 0..240 {
+        manager.update_for_players_with_spawning(0.05, &world, &[], false);
+        let g = manager.mobs.iter().find(|m| m.id == golem_id).unwrap();
+        let v = manager.mobs.iter().find(|m| m.id == villager_id).unwrap();
+        if g.pos.x > 10.0 {
+            golem_crossed = true;
+        }
+        if v.pos.x > 10.0 {
+            villager_crossed = true;
+        }
+        if golem_crossed && villager_crossed {
+            break;
+        }
+    }
+
+    assert!(
+        golem_crossed,
+        "Iron Golem must A*-detour around wall instead of circling in place"
+    );
+    assert!(
+        villager_crossed,
+        "Villager must A*-detour around wall instead of circling in place"
     );
 }
 

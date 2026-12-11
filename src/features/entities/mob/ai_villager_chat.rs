@@ -146,8 +146,12 @@ pub(super) fn coordinate_villager_conversations<W: MobWorldView + ?Sized>(
             let dz = mobs[j].pos.z - mobs[i].pos.z;
             let dy = (mobs[j].pos.y - mobs[i].pos.y).abs();
             let dist_sq = dx * dx + dz * dz;
-            if dist_sq <= 4.8 * 4.8 && dy < 1.5 {
-                if best_b.is_none_or(|(_, best_d)| dist_sq < best_d) {
+            if dist_sq <= 3.8 * 3.8 && dy < 1.5 {
+                let dist = dist_sq.sqrt().max(0.1);
+                let eye_a = Vec3::new(mobs[i].pos.x, mobs[i].pos.y + 1.5, mobs[i].pos.z);
+                let dir = Vec3::new(dx / dist, 0.0, dz / dist);
+                let clear_los = world.raycast_camera_collision(eye_a, dir, dist) >= dist - 0.35;
+                if clear_los && best_b.is_none_or(|(_, best_d)| dist_sq < best_d) {
                     best_b = Some((b_pos, dist_sq));
                 }
             }

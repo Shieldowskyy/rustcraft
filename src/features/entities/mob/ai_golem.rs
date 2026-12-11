@@ -1,6 +1,5 @@
-//! Deliberate obstacle-aware village patrol AI for `IronGolem` and `FallenGuardian`.
-//! Picks AABB-validated outdoor waypoints around `home_pos`, pauses to stand guard,
-//! and recovers cleanly from blocked paths without spinning or endless jumping.
+//! Priority Behavior Tree for `IronGolem` and `FallenGuardian` built on 3D voxel A* pathfinding.
+//! Order: EscapeWater -> CombatDefend -> ReturnHome -> GuardPause -> FollowPatrol -> PickPatrol.
 
 use std::f32::consts::PI;
 
@@ -10,220 +9,308 @@ use crate::features::world::CHUNK_SIZE_Y;
 
 use super::ai::next_rng_f32;
 use super::ai_villager::is_tile_indoors;
+use super::behavior_tree::{bt_selector, BtContext, BtStatus, MobGoal};
+use super::constants::{GOLEM_ENEMY_RANGE_SQ, HOSTILE_TARGET_RANGE_SQ, HOSTILE_TARGET_Y_RANGE};
 use super::kind::MobKind;
-use super::state::{column_drops_into_water, is_adjacent_to_water_pit, Mob};
+use super::pathfinding::{
+    find_nearest_dry_bank, find_voxel_path, node_stand_cost, PathAgent, PathStepResult,
+};
+use super::state::Mob;
 use super::MobWorldView;
 
-const GOLEM_STUCK_PROGRESS_SQ: f32 = 0.45 * 0.45;
-const GOLEM_STUCK_TIMEOUT_SECS: f32 = 0.95;
-
-#[inline]
-fn is_golem_walkable_spot<W: MobWorldView + ?Sized>(
-    world: &W,
-    cx: i32,
-    feet_y: i32,
-    cz: i32,
-    half_width: f32,
-    height: f32,
-) -> Option<f32> {
-    if feet_y < 1 || feet_y > CHUNK_SIZE_Y - 4 {
-        return None;
+impl Mob {
+    pub(super) fn tick_golem_behavior_tree<W: MobWorldView + ?Sized>(
+        &mut self,
+        ctx: &mut BtContext<'_, W>,
+    ) {
+        bt_selector(
+            self,
+            ctx,
+            &[
+                bt_golem_escape_water,
+                bt_golem_combat_defend,
+                bt_golem_return_home,
+                bt_golem_guard_pause,
+                bt_golem_follow_patrol,
+                bt_golem_pick_patrol,
+            ],
+        );
     }
-    let floor = world.get_block(IVec3::new(cx, feet_y - 1, cz));
-    if !floor.is_solid() || matches!(floor, BlockId::Lava | BlockId::Cactus | BlockId::Water) {
-        return None;
-    }
-    for dy in 0..=2 {
-        let blk = world.get_block(IVec3::new(cx, feet_y + dy, cz));
-        if blk.is_solid()
-            || matches!(
-                blk,
-                BlockId::Water | BlockId::Lava | BlockId::Cactus | BlockId::Door | BlockId::DoorOpen
-            )
-        {
-            return None;
-        }
-    }
-    if column_drops_into_water(world, cx, feet_y - 1, cz)
-        || is_adjacent_to_water_pit(world, cx, feet_y, cz)
-    {
-        return None;
-    }
-    if is_tile_indoors(world, cx, feet_y, cz) {
-        return None;
-    }
-
-    let x = cx as f32 + 0.5;
-    let y = feet_y as f32;
-    let z = cz as f32 + 0.5;
-    let min = Vec3::new(x - half_width, y + 0.05, z - half_width);
-    let max = Vec3::new(x + half_width, y + height, z + half_width);
-    if world.box_collides(min, max) {
-        return None;
-    }
-
-    let path_bonus = match floor {
-        BlockId::Cobblestone | BlockId::Gravel | BlockId::Sand | BlockId::Sandstone => 1.0,
-        BlockId::Grass | BlockId::Dirt | BlockId::Planks => 0.4,
-        _ => 0.0,
-    };
-    Some(path_bonus)
 }
 
-fn find_walkable_golem_waypoint<W: MobWorldView + ?Sized>(
-    mob: &Mob,
-    world: &W,
-    home: Vec3,
-    rng: &mut u32,
-) -> Option<Vec3> {
+fn bt_golem_escape_water<W: MobWorldView + ?Sized>(
+    mob: &mut Mob,
+    ctx: &mut BtContext<'_, W>,
+) -> BtStatus {
+    if !mob.in_water {
+        if matches!(mob.active_goal, MobGoal::EscapeWater { .. }) {
+            mob.active_goal = MobGoal::Idle;
+            mob.clear_path();
+        }
+        return BtStatus::Failure;
+    }
+    mob.clear_path();
+    if let Some(bank) = find_nearest_dry_bank(ctx.world, mob.pos, 6) {
+        mob.active_goal = MobGoal::EscapeWater { target: bank };
+        mob.target_yaw = (bank.x - mob.pos.x).atan2(bank.z - mob.pos.z);
+        mob.head_yaw_offset = 0.0;
+        mob.ai_state_is_moving = true;
+    } else {
+        mob.ai_state_is_moving = false;
+    }
+    BtStatus::Running
+}
+
+fn bt_golem_combat_defend<W: MobWorldView + ?Sized>(
+    mob: &mut Mob,
+    ctx: &mut BtContext<'_, W>,
+) -> BtStatus {
+    let target = if mob.kind == MobKind::IronGolem {
+        let angry_player = (mob.player_anger_timer > 0.0).then_some(ctx.player_pos).flatten();
+        match (mob.hostile_target_pos, angry_player) {
+            (Some(h), Some(p)) => {
+                let dh = (h.x - mob.pos.x).powi(2) + (h.z - mob.pos.z).powi(2);
+                let dp = (p.x - mob.pos.x).powi(2) + (p.z - mob.pos.z).powi(2);
+                if dp < dh { Some(p) } else { Some(h) }
+            }
+            (Some(h), None) => Some(h),
+            (None, Some(p)) => Some(p),
+            (None, None) => None,
+        }
+    } else {
+        ctx.player_pos
+    };
+
+    let Some(target) = target else {
+        if matches!(mob.active_goal, MobGoal::CombatChase { .. }) {
+            mob.active_goal = MobGoal::Idle;
+            mob.clear_path();
+        }
+        return BtStatus::Failure;
+    };
+
+    let dx = target.x - mob.pos.x;
+    let dz = target.z - mob.pos.z;
+    let dy = (target.y - mob.pos.y).abs();
+    let dist_sq = dx * dx + dz * dz;
+    let max_range_sq = if mob.kind == MobKind::IronGolem {
+        GOLEM_ENEMY_RANGE_SQ.max(HOSTILE_TARGET_RANGE_SQ)
+    } else {
+        HOSTILE_TARGET_RANGE_SQ
+    };
+    if dist_sq >= max_range_sq || dy >= HOSTILE_TARGET_Y_RANGE {
+        if matches!(mob.active_goal, MobGoal::CombatChase { .. }) {
+            mob.active_goal = MobGoal::Idle;
+            mob.clear_path();
+        }
+        return BtStatus::Failure;
+    }
+
+    mob.active_goal = MobGoal::CombatChase { target };
+    mob.head_yaw_offset = 0.0;
+    if dist_sq <= 1.55 * 1.55 {
+        mob.clear_path();
+        mob.target_yaw = dx.atan2(dz);
+        mob.ai_state_is_moving = false;
+        return BtStatus::Running;
+    }
+
+    // Replan A* route periodically while pursuing around obstacles, or charge directly when close.
+    if dist_sq > 2.6 * 2.6 && (!mob.has_active_path() || mob.path_replan_timer <= 0.0) {
+        let agent = PathAgent::for_mob(mob);
+        if let Some(path) = find_voxel_path(ctx.world, mob.pos, target, agent, true) {
+            mob.set_path(path);
+        } else {
+            mob.clear_path();
+        }
+        mob.path_replan_timer = 0.45;
+    }
+
+    if mob.has_active_path() {
+        match mob.step_active_path(ctx.dt, ctx.world, 1.4, 0.9) {
+            PathStepResult::Following => return BtStatus::Running,
+            PathStepResult::Arrived | PathStepResult::Blocked => {}
+        }
+    }
+
+    mob.target_yaw = dx.atan2(dz);
+    mob.ai_state_is_moving = true;
+    BtStatus::Running
+}
+
+fn bt_golem_return_home<W: MobWorldView + ?Sized>(
+    mob: &mut Mob,
+    ctx: &mut BtContext<'_, W>,
+) -> BtStatus {
+    let Some(home) = mob.home_pos else {
+        return BtStatus::Failure;
+    };
+    let leash_sq = if mob.kind == MobKind::FallenGuardian {
+        22.0 * 22.0
+    } else {
+        24.0 * 24.0
+    };
+    let dx = home.x - mob.pos.x;
+    let dz = home.z - mob.pos.z;
+    let dist_sq = dx * dx + dz * dz;
+
+    let returning = matches!(mob.active_goal, MobGoal::ReturnHome);
+    if !returning && dist_sq <= leash_sq {
+        return BtStatus::Failure;
+    }
+    if returning && dist_sq <= (leash_sq * 0.5) {
+        mob.active_goal = MobGoal::Idle;
+        mob.clear_path();
+        return BtStatus::Failure;
+    }
+
+    mob.active_goal = MobGoal::ReturnHome;
+    if !mob.has_active_path() && mob.path_replan_timer <= 0.0 {
+        let agent = PathAgent::for_mob(mob);
+        if let Some(path) = find_voxel_path(ctx.world, mob.pos, home, agent, true) {
+            mob.set_path(path);
+        }
+        mob.path_replan_timer = 0.8;
+    }
+
+    if mob.has_active_path() {
+        if mob.step_active_path(ctx.dt, ctx.world, 2.0, 1.2) == PathStepResult::Following {
+            return BtStatus::Running;
+        }
+    }
+    mob.target_yaw = dx.atan2(dz);
+    mob.head_yaw_offset = 0.0;
+    mob.ai_state_is_moving = true;
+    BtStatus::Running
+}
+
+fn bt_golem_guard_pause<W: MobWorldView + ?Sized>(
+    mob: &mut Mob,
+    ctx: &mut BtContext<'_, W>,
+) -> BtStatus {
+    let MobGoal::GuardPause { mut remaining } = mob.active_goal else {
+        return BtStatus::Failure;
+    };
+    remaining -= ctx.dt;
+    if remaining <= 0.0 {
+        mob.active_goal = MobGoal::Idle;
+        mob.head_yaw_offset = 0.0;
+        return BtStatus::Failure;
+    }
+    mob.active_goal = MobGoal::GuardPause { remaining };
+    mob.ai_state_is_moving = false;
+    mob.ai_timer -= ctx.dt;
+    if mob.ai_timer <= 0.0 {
+        mob.head_yaw_offset = (next_rng_f32(ctx.rng) - 0.5) * 0.85;
+        mob.ai_timer = 1.4 + next_rng_f32(ctx.rng) * 1.2;
+    }
+    BtStatus::Running
+}
+
+fn bt_golem_follow_patrol<W: MobWorldView + ?Sized>(
+    mob: &mut Mob,
+    ctx: &mut BtContext<'_, W>,
+) -> BtStatus {
+    let MobGoal::Patrol { target } = mob.active_goal else {
+        return BtStatus::Failure;
+    };
+
+    if !mob.has_active_path() {
+        let agent = PathAgent::for_mob(mob);
+        if let Some(path) = find_voxel_path(ctx.world, mob.pos, target, agent, false) {
+            mob.set_path(path);
+        } else {
+            mob.active_goal = MobGoal::Idle;
+            return BtStatus::Failure;
+        }
+    }
+
+    match mob.step_active_path(ctx.dt, ctx.world, 1.2, 1.1) {
+        PathStepResult::Following => BtStatus::Running,
+        PathStepResult::Arrived => {
+            mob.active_goal = MobGoal::GuardPause {
+                remaining: 2.8 + next_rng_f32(ctx.rng) * 2.6,
+            };
+            mob.ai_state_is_moving = false;
+            mob.ai_timer = 1.0;
+            mob.head_yaw_offset = (next_rng_f32(ctx.rng) - 0.5) * 0.55;
+            BtStatus::Success
+        }
+        PathStepResult::Blocked => {
+            mob.active_goal = MobGoal::Idle;
+            mob.patrol_angle = (mob.patrol_angle + 1.1) % (PI * 2.0);
+            BtStatus::Failure
+        }
+    }
+}
+
+fn bt_golem_pick_patrol<W: MobWorldView + ?Sized>(
+    mob: &mut Mob,
+    ctx: &mut BtContext<'_, W>,
+) -> BtStatus {
+    let Some(home) = mob.home_pos else {
+        mob.ai_state_is_moving = false;
+        return BtStatus::Success;
+    };
+
     let (min_r, max_r) = if mob.kind == MobKind::FallenGuardian {
         (3.5_f32, 9.0_f32)
     } else {
         (3.5_f32, 11.5_f32)
     };
-    let hw = mob.kind.half_width();
-    let h = mob.kind.height();
+    let agent = PathAgent::for_mob(mob);
     let base_y = (mob.pos.y.floor() as i32).clamp(1, CHUNK_SIZE_Y - 4);
+    mob.patrol_angle = (mob.patrol_angle + 0.78) % (PI * 2.0);
 
-    let mut best: Option<(f32, Vec3)> = None;
+    // Sample candidate outdoor spots and commit only the first genuinely A*-reachable route.
+    let mut candidates: Vec<(f32, Vec3)> = Vec::new();
     for attempt in 0..16 {
-        let angle = mob.patrol_angle + (attempt as f32) * 0.42 + (next_rng_f32(rng) - 0.5) * 0.25;
-        let ring = ((attempt % 4) as f32 + next_rng_f32(rng)) * 0.25;
+        let angle =
+            mob.patrol_angle + (attempt as f32) * 0.42 + (next_rng_f32(ctx.rng) - 0.5) * 0.25;
+        let ring = ((attempt % 4) as f32 + next_rng_f32(ctx.rng)) * 0.25;
         let radius = min_r + ring * (max_r - min_r);
         let cx = (home.x + angle.cos() * radius).floor() as i32;
         let cz = (home.z + angle.sin() * radius).floor() as i32;
-        let dx_self = (cx as f32 + 0.5) - mob.pos.x;
-        let dz_self = (cz as f32 + 0.5) - mob.pos.z;
-        if dx_self * dx_self + dz_self * dz_self < 3.0 * 3.0 {
+        let dx = (cx as f32 + 0.5) - mob.pos.x;
+        let dz = (cz as f32 + 0.5) - mob.pos.z;
+        if dx * dx + dz * dz < 3.0 * 3.0 {
             continue;
         }
-
-        for dy in [0, 1, -1, 2, -2, 3, -3] {
-            let fy = base_y + dy;
-            if let Some(path_bonus) = is_golem_walkable_spot(world, cx, fy, cz, hw, h) {
-                let candidate = Vec3::new(cx as f32 + 0.5, fy as f32, cz as f32 + 0.5);
-                // Prefer tiles reachable without huge height jumps and along village streets.
-                let score = path_bonus - (dy.abs() as f32) * 0.25 + next_rng_f32(rng) * 0.35;
-                if best.is_none_or(|(best_score, _)| score > best_score) {
-                    best = Some((score, candidate));
-                }
+        for dy in [0, 1, -1, 2, -2] {
+            let cy = base_y + dy;
+            let voxel = IVec3::new(cx, cy, cz);
+            if node_stand_cost(ctx.world, voxel, agent).is_some()
+                && !is_tile_indoors(ctx.world, cx, cy, cz)
+            {
+                let floor = ctx.world.get_block(IVec3::new(cx, cy - 1, cz));
+                let bonus = match floor {
+                    BlockId::Cobblestone | BlockId::Gravel | BlockId::Sand | BlockId::Sandstone => {
+                        1.0
+                    }
+                    BlockId::Grass | BlockId::Dirt | BlockId::Planks => 0.4,
+                    _ => 0.0,
+                };
+                let score = bonus - (dy.abs() as f32) * 0.25 + next_rng_f32(ctx.rng) * 0.35;
+                candidates.push((score, Vec3::new(cx as f32 + 0.5, cy as f32, cz as f32 + 0.5)));
                 break;
             }
         }
     }
 
-    best.map(|(_, wp)| wp)
-}
-
-impl Mob {
-    /// Drives calm village sentinel patrol for `IronGolem` and `FallenGuardian`.
-    /// Returns `true` when patrol handled movement/pause for this tick.
-    pub(super) fn update_golem_patrol_ai<W: MobWorldView + ?Sized>(
-        &mut self,
-        dt: f32,
-        world: &W,
-        rng: &mut u32,
-    ) -> bool {
-        let Some(home) = self.home_pos else {
-            return false;
-        };
-
-        let leash_sq = if self.kind == MobKind::FallenGuardian {
-            22.0 * 22.0
-        } else {
-            24.0 * 24.0
-        };
-        let home_dx = home.x - self.pos.x;
-        let home_dz = home.z - self.pos.z;
-        if home_dx * home_dx + home_dz * home_dz > leash_sq {
-            self.patrol_target = None;
-            self.patrol_pause_timer = 0.0;
-            self.target_yaw = home_dx.atan2(home_dz);
-            self.ai_state_is_moving = true;
-            self.head_yaw_offset = 0.0;
-            self.track_golem_stuck(dt);
-            if self.stuck_timer >= GOLEM_STUCK_TIMEOUT_SECS {
-                self.nav_steer_sign = -self.nav_steer_sign;
-                self.stuck_timer = 0.0;
-                self.progress_anchor = self.pos;
-            }
-            return true;
-        }
-
-        if self.patrol_pause_timer > 0.0 {
-            self.patrol_pause_timer = (self.patrol_pause_timer - dt).max(0.0);
-            self.ai_state_is_moving = false;
-            self.ai_timer -= dt;
-            if self.ai_timer <= 0.0 {
-                self.head_yaw_offset = (next_rng_f32(rng) - 0.5) * 0.9;
-                self.ai_timer = 1.3 + next_rng_f32(rng) * 1.2;
-            }
-            return true;
-        }
-
-        if let Some(target) = self.patrol_target {
-            self.track_golem_stuck(dt);
-            self.ai_timer -= dt;
-
-            let dx = target.x - self.pos.x;
-            let dz = target.z - self.pos.z;
-            let dist_sq = dx * dx + dz * dz;
-            if dist_sq < 1.8 * 1.8 {
-                // Reached waypoint: stand guard calmly and scan the surroundings.
-                self.patrol_target = None;
-                self.stuck_timer = 0.0;
-                self.progress_anchor = self.pos;
-                self.ai_state_is_moving = false;
-                self.patrol_pause_timer = 2.5 + next_rng_f32(rng) * 2.5;
-                self.ai_timer = 1.0;
-                self.head_yaw_offset = (next_rng_f32(rng) - 0.5) * 0.6;
-                return true;
-            }
-
-            if self.stuck_timer >= GOLEM_STUCK_TIMEOUT_SECS || self.ai_timer <= 0.0 {
-                // DLACZEGO: Porzucenie nieosiągalnego punktu i zmiana strony omijania (`nav_steer_sign`)
-                // natychmiast przerywa utykanie na murkach, studniach i rogach domków.
-                self.patrol_target = None;
-                self.nav_steer_sign = -self.nav_steer_sign;
-                self.stuck_timer = 0.0;
-                self.progress_anchor = self.pos;
-                self.patrol_angle = (self.patrol_angle + 1.15) % (PI * 2.0);
-            } else {
-                self.target_yaw = dx.atan2(dz);
-                self.ai_state_is_moving = true;
-                self.head_yaw_offset = 0.0;
-                return true;
-            }
-        }
-
-        self.patrol_angle = (self.patrol_angle + 0.78) % (PI * 2.0);
-        if let Some(wp) = find_walkable_golem_waypoint(self, world, home, rng) {
-            let dx = wp.x - self.pos.x;
-            let dz = wp.z - self.pos.z;
-            self.patrol_target = Some(wp);
-            self.target_yaw = dx.atan2(dz);
-            self.ai_state_is_moving = true;
-            self.ai_timer = 8.0 + next_rng_f32(rng) * 4.0;
-            self.stuck_timer = 0.0;
-            self.progress_anchor = self.pos;
-            self.head_yaw_offset = 0.0;
-        } else {
-            // Completely enclosed: hold position calmly instead of spinning or bashing into walls.
-            self.ai_state_is_moving = false;
-            self.patrol_pause_timer = 1.5;
-            self.ai_timer = 1.0;
-        }
-        true
-    }
-
-    fn track_golem_stuck(&mut self, dt: f32) {
-        let pdx = self.pos.x - self.progress_anchor.x;
-        let pdz = self.pos.z - self.progress_anchor.z;
-        if pdx * pdx + pdz * pdz >= GOLEM_STUCK_PROGRESS_SQ {
-            self.progress_anchor = self.pos;
-            self.stuck_timer = 0.0;
-        } else {
-            self.stuck_timer += dt;
+    candidates.sort_by(|a, b| b.0.total_cmp(&a.0));
+    for (_, wp) in candidates.into_iter().take(4) {
+        if let Some(path) = find_voxel_path(ctx.world, mob.pos, wp, agent, false) {
+            mob.active_goal = MobGoal::Patrol { target: wp };
+            mob.set_path(path);
+            let _ = mob.step_active_path(ctx.dt, ctx.world, 1.2, 1.1);
+            return BtStatus::Running;
         }
     }
+
+    // Boxed in or no reachable outdoor point right now: stand guard calmly instead of spinning.
+    mob.active_goal = MobGoal::GuardPause { remaining: 2.0 };
+    mob.clear_path();
+    mob.ai_state_is_moving = false;
+    mob.ai_timer = 1.0;
+    BtStatus::Running
 }

@@ -52,43 +52,6 @@ pub(super) fn door_open_lane_center<W: MobWorldView + ?Sized>(door: IVec3, world
     Vec3::new(cx, door.y as f32, cz)
 }
 
-/// Computes a smooth 2-stage transit waypoint through `door` toward `destination`, aligning the
-/// villager laterally to the open-lane center before stepping across the threshold.
-pub(super) fn doorway_transit_waypoint<W: MobWorldView + ?Sized>(
-    pos: Vec3,
-    door: IVec3,
-    destination: Vec3,
-    world: &W,
-) -> Vec3 {
-    let (min, max) = door_aabb(door.x, door.y, door.z, true, |x, y, z| {
-        world.get_block(IVec3::new(x, y, z))
-    });
-    let lane = door_open_lane_center(door, world);
-    let walk_along_z = (max.x - min.x) < 0.5;
-
-    if walk_along_z {
-        let dir = if destination.z >= lane.z { 1.0_f32 } else { -1.0_f32 };
-        let signed_progress = (pos.z - lane.z) * dir;
-        if signed_progress >= 0.65 {
-            destination
-        } else if (pos.x - lane.x).abs() > 0.18 && signed_progress < -0.35 {
-            Vec3::new(lane.x, lane.y, lane.z - dir * 0.70)
-        } else {
-            Vec3::new(lane.x, lane.y, lane.z + dir * 0.95)
-        }
-    } else {
-        let dir = if destination.x >= lane.x { 1.0_f32 } else { -1.0_f32 };
-        let signed_progress = (pos.x - lane.x) * dir;
-        if signed_progress >= 0.65 {
-            destination
-        } else if (pos.z - lane.z).abs() > 0.18 && signed_progress < -0.35 {
-            Vec3::new(lane.x - dir * 0.70, lane.y, lane.z)
-        } else {
-            Vec3::new(lane.x + dir * 0.95, lane.y, lane.z)
-        }
-    }
-}
-
 /// Returns true if `(ix, feet_y, iz)` is under a solid non-leaf roof (2..=6 blocks above)
 /// and enclosed by at least two walls/doors within 5 blocks horizontally.
 pub(super) fn is_tile_indoors<W: MobWorldView + ?Sized>(
@@ -324,80 +287,33 @@ impl Mob {
         }
         best.map(|(_, door, out_pos)| (door, out_pos))
     }
-
-    /// Steers a `Villager` indoors at night or during a thunderstorm and keeps them safely inside.
-    pub(super) fn update_villager_shelter_ai<W: MobWorldView + ?Sized>(
-        &mut self,
-        dt: f32,
-        world: &W,
-    ) -> bool {
-        if self.kind != MobKind::Villager {
-            return false;
-        }
-        let needs_shelter = !world.is_daytime() || world.is_thunderstorm();
-        if !needs_shelter {
-            if self.shelter_target.is_some() {
-                // Wake up immediately at sunrise so villagers exit houses for their daytime routine.
-                self.routine_timer = 0.0;
-            }
-            self.shelter_target = None;
-            self.shelter_door = None;
-            return false;
-        }
-
-        // Shelter overrides daytime routines and social chats.
-        self.routine_target = None;
-        self.routine_door = None;
-        self.talk_partner_id = None;
-        self.talk_timer = 0.0;
-
-        // Once safely indoors and clear of the doorway, stay inside until morning/clear weather.
-        let clear_of_door = self.shelter_door.is_none_or(|d| {
-            let dx = self.pos.x - (d.x as f32 + 0.5);
-            let dz = self.pos.z - (d.z as f32 + 0.5);
-            dx * dx + dz * dz > 1.35 * 1.35
-        });
-        if self.is_indoors(world) && clear_of_door {
-            self.ai_state_is_moving = false;
-            return true;
-        }
-
-        self.shelter_search_timer = (self.shelter_search_timer - dt).max(0.0);
-        if self.shelter_target.is_none() || self.shelter_search_timer <= 0.0 {
-            if let Some((door, interior)) = self.find_nearest_house_shelter(world) {
-                self.shelter_door = door;
-                self.shelter_target = Some(interior);
-            } else {
-                self.shelter_door = None;
-                self.shelter_target = None;
-            }
-            self.shelter_search_timer = 1.0;
-        }
-
-        let Some(interior) = self.shelter_target else {
-            return false;
-        };
-
-        // Two-stage navigation through the exact open-lane center of the doorway.
-        let waypoint = if let Some(door) = self.shelter_door {
-            doorway_transit_waypoint(self.pos, door, interior, world)
-        } else {
-            interior
-        };
-
-        let dx = waypoint.x - self.pos.x;
-        let dz = waypoint.z - self.pos.z;
-        self.target_yaw = dx.atan2(dz);
-        self.head_yaw_offset = 0.0;
-        self.ai_state_is_moving = dx * dx + dz * dz > 0.25 * 0.25;
-        true
-    }
 }
 
 /// Finds the bottom block and current block ID of a 2-block-tall wooden door ahead of a villager.
 fn find_door_ahead<W: MobWorldView + ?Sized>(mob: &Mob, world: &W) -> Option<(IVec3, BlockId)> {
-    // Prioritize an explicitly targeted shelter/routine door when within arm's reach so
-    // brief steering deflection near a closed door never prevents opening it.
+    // 1. Check upcoming A* path waypoints within arm's reach so planned doorway transits always open smoothly.
+    for offset in 0..2 {
+        if let Some(&wp) = mob.path.get(mob.path_index + offset) {
+            let pos = IVec3::new(wp.x.floor() as i32, wp.y.round() as i32, wp.z.floor() as i32);
+            let dx = (pos.x as f32 + 0.5) - mob.pos.x;
+            let dz = (pos.z as f32 + 0.5) - mob.pos.z;
+            let dy = (pos.y as f32 - mob.pos.y).abs();
+            if dx * dx + dz * dz <= 1.65 * 1.65 && dy <= 1.2 {
+                let blk = world.get_block(pos);
+                if is_door_block(blk) {
+                    let below = IVec3::new(pos.x, pos.y - 1, pos.z);
+                    let below_blk = world.get_block(below);
+                    return Some(if is_door_block(below_blk) {
+                        (below, below_blk)
+                    } else {
+                        (pos, blk)
+                    });
+                }
+            }
+        }
+    }
+
+    // 2. Prioritize an explicitly targeted shelter/routine door when within arm's reach.
     for targeted in [mob.shelter_door, mob.routine_door].into_iter().flatten() {
         let dx = (targeted.x as f32 + 0.5) - mob.pos.x;
         let dz = (targeted.z as f32 + 0.5) - mob.pos.z;
@@ -455,7 +371,11 @@ pub(super) fn try_villager_door_interaction<W: MobWorldView + ?Sized>(
     }
 
     // 1. Open any closed wooden door directly ahead while walking, or adopt an already-open doorway.
-    if mob.ai_state_is_moving || mob.shelter_door.is_some() || mob.routine_door.is_some() {
+    if mob.ai_state_is_moving
+        || mob.has_active_path()
+        || mob.shelter_door.is_some()
+        || mob.routine_door.is_some()
+    {
         if let Some((door_bottom, door_blk)) = find_door_ahead(mob, world) {
             if door_blk == BlockId::DoorOpen {
                 if mob.opened_door.is_none() {

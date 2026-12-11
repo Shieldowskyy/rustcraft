@@ -11,6 +11,7 @@ use crate::features::net::protocol::{
 };
 use crate::features::player::trading::{TradeOffer, VillagerProfession};
 
+use super::behavior_tree::MobGoal;
 use super::kind::MobKind;
 use super::MobWorldView;
 
@@ -76,8 +77,6 @@ pub struct Mob {
     pub stuck_timer: f32,
     pub progress_anchor: Vec3,
     pub jump_cooldown: f32,
-    pub patrol_target: Option<Vec3>,
-    pub patrol_pause_timer: f32,
     pub routine_target: Option<Vec3>,
     pub routine_door: Option<IVec3>,
     pub routine_timer: f32,
@@ -85,6 +84,10 @@ pub struct Mob {
     pub talk_timer: f32,
     pub talk_cooldown: f32,
     pub talk_turn_timer: f32,
+    pub active_goal: MobGoal,
+    pub path: Vec<Vec3>,
+    pub path_index: usize,
+    pub path_replan_timer: f32,
     pub network_start_pos: Option<Vec3>,
     pub network_target_pos: Option<Vec3>,
     pub network_interp_elapsed: f32,
@@ -189,8 +192,6 @@ impl Mob {
             stuck_timer: 0.0,
             progress_anchor: pos,
             jump_cooldown: 0.0,
-            patrol_target: None,
-            patrol_pause_timer: 0.0,
             routine_target: None,
             routine_door: None,
             routine_timer: 1.5 + ((id % 4) as f32) * 0.6,
@@ -198,6 +199,10 @@ impl Mob {
             talk_timer: 0.0,
             talk_cooldown: 2.0 + ((id % 5) as f32),
             talk_turn_timer: 0.0,
+            active_goal: MobGoal::Idle,
+            path: Vec::new(),
+            path_index: 0,
+            path_replan_timer: 0.0,
             network_start_pos: None,
             network_target_pos: None,
             network_interp_elapsed: 0.0,
@@ -719,17 +724,22 @@ pub(super) fn column_drops_into_water<W: MobWorldView + ?Sized>(
     false
 }
 
-/// Returns true if `(ix, y, iz)` cardinally borders an open drop into `BlockId::Water`
-/// (such as the 1-block-tall stone rim surrounding a village `CenterWell`).
+/// Returns true if `(ix, y, iz)` borders an open drop into `BlockId::Water` (including
+/// corners of the 3x3 stone rim surrounding a village `CenterWell`).
 pub(super) fn is_adjacent_to_water_pit<W: MobWorldView + ?Sized>(
     world: &W,
     ix: i32,
     y: i32,
     iz: i32,
 ) -> bool {
-    for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
-        if column_drops_into_water(world, ix + dx, y, iz + dz) {
-            return true;
+    for dx in -1..=1 {
+        for dz in -1..=1 {
+            if dx == 0 && dz == 0 {
+                continue;
+            }
+            if column_drops_into_water(world, ix + dx, y, iz + dz) {
+                return true;
+            }
         }
     }
     false
