@@ -162,7 +162,8 @@ pub(super) fn tick_materials_and_farming(core: &mut ServerCore) {
         active.sort_unstable_by_key(|(_, p)| p.y);
         for (dim, from) in active {
             let below = IVec3::new(from.x, from.y - 1, from.z);
-            if core.world.get_block(dim, from) == BlockId::Sand
+            let blk = core.world.get_block(dim, from);
+            if blk.is_falling_block()
                 && below.y >= 0
                 && core.world.get_block(dim, below) == BlockId::Air
             {
@@ -170,12 +171,18 @@ pub(super) fn tick_materials_and_farming(core: &mut ServerCore) {
                     broadcast_dim_block_change(core, dim, from, BlockId::Air);
                     schedule_fluid_and_neighbors(core, dim, from);
                 }
-                if core.world.set_block(dim, below, BlockId::Sand) {
-                    broadcast_dim_block_change(core, dim, below, BlockId::Sand);
+                if core.world.set_block(dim, below, blk) {
+                    broadcast_dim_block_change(core, dim, below, blk);
                     schedule_fluid_and_neighbors(core, dim, below);
                 }
                 core.sim.active_sand.remove(&(dim, from));
                 core.sim.active_sand.insert((dim, below));
+                // DLACZEGO: `core.world.set_block` nie wywołuje `on_block_changed`, więc musimy
+                // ręcznie obudzić blok spadający nad `from`, aby całe kolumny piasku/żwiru kaskadowały.
+                let above = IVec3::new(from.x, from.y + 1, from.z);
+                if core.world.get_block(dim, above).is_falling_block() {
+                    core.sim.active_sand.insert((dim, above));
+                }
             } else {
                 core.sim.active_sand.remove(&(dim, from));
             }

@@ -229,20 +229,21 @@ impl World {
         if !self.active_sand.is_empty() {
             let mut active_list: Vec<IVec3> = self.active_sand.iter().copied().collect();
             active_list.sort_unstable_by_key(|p| p.y);
-            let mut sand_moves = Vec::new();
+            let mut falling_moves = Vec::new();
 
             for pos in active_list {
                 let below = IVec3::new(pos.x, pos.y - 1, pos.z);
-                if self.get_block(pos) == BlockId::Sand && below.y >= 0 && self.get_block(below) == BlockId::Air {
-                    sand_moves.push((pos, below));
+                let blk = self.get_block(pos);
+                if blk.is_falling_block() && below.y >= 0 && self.get_block(below) == BlockId::Air {
+                    falling_moves.push((pos, below, blk));
                 } else {
                     self.active_sand.remove(&pos);
                 }
             }
-            for (from, to) in sand_moves {
-                if self.get_block(from) == BlockId::Sand && self.get_block(to) == BlockId::Air {
+            for (from, to, blk) in falling_moves {
+                if self.get_block(from) == blk && self.get_block(to) == BlockId::Air {
                     self.set_block(from, BlockId::Air);
-                    self.set_block(to, BlockId::Sand);
+                    self.set_block(to, blk);
                 }
             }
         }

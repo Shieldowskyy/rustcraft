@@ -3,7 +3,10 @@
 
 mod ai;
 mod ai_environment;
+mod ai_golem;
 mod ai_villager;
+mod ai_villager_chat;
+mod ai_villager_social;
 mod combat;
 mod constants;
 mod drops;
@@ -28,6 +31,7 @@ pub trait MobWorldView {
     fn box_collides(&self, min: Vec3, max: Vec3) -> bool;
     fn raycast_camera_collision(&self, origin: Vec3, dir: Vec3, max_dist: f32) -> f32;
     fn is_daytime(&self) -> bool;
+    fn day_fraction(&self) -> f32;
     fn sunlight_factor(&self) -> f32;
     fn is_thunderstorm(&self) -> bool;
 }
@@ -51,6 +55,11 @@ impl MobWorldView for World {
     #[inline]
     fn is_daytime(&self) -> bool {
         World::is_daytime(self)
+    }
+
+    #[inline]
+    fn day_fraction(&self) -> f32 {
+        World::day_fraction(self)
     }
 
     #[inline]

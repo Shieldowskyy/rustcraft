@@ -72,6 +72,19 @@ pub struct Mob {
     pub player_anger_timer: f32,
     pub patrol_angle: f32,
     pub hostile_target_pos: Option<Vec3>,
+    pub nav_steer_sign: i8,
+    pub stuck_timer: f32,
+    pub progress_anchor: Vec3,
+    pub jump_cooldown: f32,
+    pub patrol_target: Option<Vec3>,
+    pub patrol_pause_timer: f32,
+    pub routine_target: Option<Vec3>,
+    pub routine_door: Option<IVec3>,
+    pub routine_timer: f32,
+    pub talk_partner_id: Option<u32>,
+    pub talk_timer: f32,
+    pub talk_cooldown: f32,
+    pub talk_turn_timer: f32,
     pub network_start_pos: Option<Vec3>,
     pub network_target_pos: Option<Vec3>,
     pub network_interp_elapsed: f32,
@@ -172,6 +185,19 @@ impl Mob {
             player_anger_timer: 0.0,
             patrol_angle: (id as f32) * 1.37,
             hostile_target_pos: None,
+            nav_steer_sign: if id % 2 == 0 { 1 } else { -1 },
+            stuck_timer: 0.0,
+            progress_anchor: pos,
+            jump_cooldown: 0.0,
+            patrol_target: None,
+            patrol_pause_timer: 0.0,
+            routine_target: None,
+            routine_door: None,
+            routine_timer: 1.5 + ((id % 4) as f32) * 0.6,
+            talk_partner_id: None,
+            talk_timer: 0.0,
+            talk_cooldown: 2.0 + ((id % 5) as f32),
+            talk_turn_timer: 0.0,
             network_start_pos: None,
             network_target_pos: None,
             network_interp_elapsed: 0.0,
@@ -282,7 +308,7 @@ impl Mob {
     }
 
     pub(super) fn navigation_yaw<W: MobWorldView + ?Sized>(
-        &self,
+        &mut self,
         world: &W,
         desired_yaw: f32,
     ) -> Option<f32> {
@@ -292,16 +318,38 @@ impl Mob {
         let half_width = self.kind.half_width() * scale;
         let height = self.kind.height() * scale;
         let look_ahead = (half_width + 0.55).max(0.9);
-        let offsets = [0.0, 0.55, -0.55, 1.1, -1.1, 1.65, -1.65, 2.2, -2.2, PI];
+        // DLACZEGO: Kolejność i premia dla `nav_steer_sign` łamią symetrię ±0.55 rad przed przeszkodą,
+        // eliminując oscylację i kręcenie się w miejscu (szczególnie u Iron Golema).
+        let side = if self.nav_steer_sign < 0 { -1.0_f32 } else { 1.0_f32 };
+        let offsets = [
+            0.0,
+            0.55 * side,
+            -0.55 * side,
+            1.1 * side,
+            -1.1 * side,
+            1.65 * side,
+            -1.65 * side,
+            2.2 * side,
+            -2.2 * side,
+            PI,
+        ];
         let inset = 0.05_f32.min(half_width * 0.4);
         let support_y = (self.pos.y - 0.1).floor() as i32;
         let foot_y = self.pos.y.floor() as i32;
-        let mut best: Option<(f32, f32)> = None;
+        let avoid_water = !self.in_water
+            && !self.kind.is_aquatic()
+            && (matches!(
+                self.kind,
+                MobKind::Villager | MobKind::IronGolem | MobKind::FallenGuardian
+            ) || self.panic_timer <= 0.0);
+        let mut best: Option<(f32, f32, f32)> = None;
 
         for offset in offsets {
             let yaw = desired_yaw + offset;
-            let next_x = self.pos.x + yaw.sin() * look_ahead;
-            let next_z = self.pos.z + yaw.cos() * look_ahead;
+            let dir_x = yaw.sin();
+            let dir_z = yaw.cos();
+            let next_x = self.pos.x + dir_x * look_ahead;
+            let next_z = self.pos.z + dir_z * look_ahead;
             let support = [
                 (next_x - half_width + inset, next_z - half_width + inset),
                 (next_x + half_width - inset, next_z - half_width + inset),
@@ -314,17 +362,29 @@ impl Mob {
                 self.pos.y + height,
                 next_z + half_width,
             );
+            let mid_blocked = if half_width >= 0.5 {
+                let mid_x = self.pos.x + dir_x * (look_ahead * 0.5);
+                let mid_z = self.pos.z + dir_z * (look_ahead * 0.5);
+                world.box_collides(
+                    Vec3::new(mid_x - half_width, self.pos.y, mid_z - half_width),
+                    Vec3::new(mid_x + half_width, self.pos.y + height, mid_z + half_width),
+                )
+            } else {
+                false
+            };
 
-            let vertical_penalty = if world.box_collides(min, max) {
+            let vertical_penalty = if world.box_collides(min, max) || mid_blocked {
                 // Villagers can pass through closed or open wooden doors along their doorway.
                 let door_ahead = self.kind == MobKind::Villager
-                    && matches!(
-                        world.get_block(IVec3::new(
-                            next_x.floor() as i32,
-                            foot_y,
-                            next_z.floor() as i32,
-                        )),
-                        BlockId::Door | BlockId::DoorOpen
+                    && is_passable_villager_doorway(
+                        world,
+                        self.pos,
+                        dir_x,
+                        dir_z,
+                        look_ahead,
+                        foot_y,
+                        next_x,
+                        next_z,
                     );
                 if door_ahead {
                     0.0
@@ -348,14 +408,12 @@ impl Mob {
                         next_z + half_width,
                     );
                     let step_hazard = support.iter().any(|&(x, z)| {
-                        matches!(
-                            world.get_block(IVec3::new(
-                                x.floor() as i32,
-                                support_y + 2,
-                                z.floor() as i32,
-                            )),
-                            BlockId::Lava | BlockId::Cactus
-                        )
+                        let (ix, iz) = (x.floor() as i32, z.floor() as i32);
+                        let above = world.get_block(IVec3::new(ix, support_y + 2, iz));
+                        matches!(above, BlockId::Lava | BlockId::Cactus)
+                            || (avoid_water
+                                && (above == BlockId::Water
+                                    || is_adjacent_to_water_pit(world, ix, support_y + 1, iz)))
                     });
                     let step_support_ok = !step_hazard
                         && support.iter().any(|&(x, z)| {
@@ -372,10 +430,10 @@ impl Mob {
                     {
                         continue;
                     }
-                    0.08
+                    0.10
                 }
             } else {
-                // Allow flat ground (dy = 0) and safe 1..=2 block step-downs while rejecting tall cliffs/lava.
+                // Allow flat ground (dy = 0) and safe 1..=2 block step-downs while rejecting tall cliffs/lava/wells.
                 let mut found_drop: Option<i32> = None;
                 for dy_drop in 0..=2 {
                     let sy = support_y - dy_drop;
@@ -383,22 +441,23 @@ impl Mob {
                         break;
                     }
                     let air_hazard = support.iter().any(|&(x, z)| {
-                        matches!(
-                            world.get_block(IVec3::new(
-                                x.floor() as i32,
-                                sy + 1,
-                                z.floor() as i32,
-                            )),
-                            BlockId::Lava | BlockId::Cactus
-                        )
+                        let b = world.get_block(IVec3::new(
+                            x.floor() as i32,
+                            sy + 1,
+                            z.floor() as i32,
+                        ));
+                        matches!(b, BlockId::Lava | BlockId::Cactus)
+                            || (avoid_water && b == BlockId::Water)
                     });
                     let floor_hazard = support.iter().any(|&(x, z)| {
                         let (ix, iz) = (x.floor() as i32, z.floor() as i32);
                         let blk = world.get_block(IVec3::new(ix, sy, iz));
                         matches!(blk, BlockId::Lava | BlockId::Cactus)
+                            || (avoid_water && blk == BlockId::Water)
                             || (!blk.is_solid()
                                 && sy > 0
-                                && world.get_block(IVec3::new(ix, sy - 1, iz)) == BlockId::Lava)
+                                && (world.get_block(IVec3::new(ix, sy - 1, iz)) == BlockId::Lava
+                                    || (avoid_water && column_drops_into_water(world, ix, sy, iz))))
                     });
                     if air_hazard || floor_hazard {
                         break;
@@ -415,16 +474,42 @@ impl Mob {
                 let Some(dy_drop) = found_drop else {
                     continue;
                 };
-                0.08 * (dy_drop as f32)
+                let well_edge_penalty = if avoid_water
+                    && matches!(self.kind, MobKind::Villager | MobKind::IronGolem)
+                    && is_adjacent_to_water_pit(
+                        world,
+                        next_x.floor() as i32,
+                        foot_y - dy_drop,
+                        next_z.floor() as i32,
+                    )
+                {
+                    0.35
+                } else {
+                    0.0
+                };
+                0.08 * (dy_drop as f32) + well_edge_penalty
             };
 
-            let score = offset.cos() - vertical_penalty;
-            if best.map_or(true, |(best_score, _)| score > best_score) {
-                best = Some((score, yaw));
+            let heading_momentum = 0.14 * super::ai::wrap_angle_delta(yaw - self.yaw).cos();
+            let sticky_bonus = if offset.abs() > 0.25 && offset.abs() < PI - 0.1 && offset * side > 0.0 {
+                0.08
+            } else {
+                0.0
+            };
+            let score = offset.cos() + heading_momentum + sticky_bonus - vertical_penalty;
+            if best.map_or(true, |(best_score, _, _)| score > best_score) {
+                best = Some((score, yaw, offset));
             }
         }
 
-        best.map(|(_, yaw)| yaw)
+        if let Some((_, yaw, chosen_offset)) = best {
+            if chosen_offset.abs() > 0.25 && chosen_offset.abs() < PI - 0.2 {
+                self.nav_steer_sign = if chosen_offset >= 0.0 { 1 } else { -1 };
+            }
+            Some(yaw)
+        } else {
+            None
+        }
     }
 
     /// Damage source for `Mob::hurt`, separating entity knockback from environmental hazards.
@@ -564,4 +649,88 @@ impl Mob {
 
         hit_wall
     }
+}
+
+fn is_passable_villager_doorway<W: MobWorldView + ?Sized>(
+    world: &W,
+    origin: Vec3,
+    dir_x: f32,
+    dir_z: f32,
+    look_ahead: f32,
+    foot_y: i32,
+    next_x: f32,
+    next_z: f32,
+) -> bool {
+    use crate::features::blocks::BlockId;
+    let is_door = |b: BlockId| matches!(b, BlockId::Door | BlockId::DoorOpen);
+    let mut found_door: Option<IVec3> = None;
+    for dist in [0.45_f32, 0.75, look_ahead] {
+        let px = (origin.x + dir_x * dist).floor() as i32;
+        let pz = (origin.z + dir_z * dist).floor() as i32;
+        let p = IVec3::new(px, foot_y, pz);
+        if is_door(world.get_block(p)) {
+            found_door = Some(p);
+            break;
+        }
+    }
+    let Some(door_pos) = found_door else {
+        return false;
+    };
+    let floor = world.get_block(IVec3::new(door_pos.x, foot_y - 1, door_pos.z));
+    if !floor.is_solid() || matches!(floor, BlockId::Lava | BlockId::Cactus) {
+        return false;
+    }
+    let head = world.get_block(IVec3::new(door_pos.x, foot_y + 1, door_pos.z));
+    if head.is_solid() && !is_door(head) {
+        return false;
+    }
+    let next_foot =
+        world.get_block(IVec3::new(next_x.floor() as i32, foot_y, next_z.floor() as i32));
+    let next_head = world.get_block(IVec3::new(
+        next_x.floor() as i32,
+        foot_y + 1,
+        next_z.floor() as i32,
+    ));
+    (!next_foot.is_solid() || is_door(next_foot)) && (!next_head.is_solid() || is_door(next_head))
+}
+
+/// Returns true if an open column starting at `(ix, start_y, iz)` reaches `BlockId::Water`
+/// within 4 blocks below before hitting a solid block (e.g. a village well shaft or pond).
+pub(super) fn column_drops_into_water<W: MobWorldView + ?Sized>(
+    world: &W,
+    ix: i32,
+    start_y: i32,
+    iz: i32,
+) -> bool {
+    use crate::features::blocks::BlockId;
+    for dy in 0..=4 {
+        let y = start_y - dy;
+        if y < 0 {
+            return false;
+        }
+        let b = world.get_block(IVec3::new(ix, y, iz));
+        if b == BlockId::Water {
+            return true;
+        }
+        if b.is_solid() {
+            return false;
+        }
+    }
+    false
+}
+
+/// Returns true if `(ix, y, iz)` cardinally borders an open drop into `BlockId::Water`
+/// (such as the 1-block-tall stone rim surrounding a village `CenterWell`).
+pub(super) fn is_adjacent_to_water_pit<W: MobWorldView + ?Sized>(
+    world: &W,
+    ix: i32,
+    y: i32,
+    iz: i32,
+) -> bool {
+    for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+        if column_drops_into_water(world, ix + dx, y, iz + dz) {
+            return true;
+        }
+    }
+    false
 }

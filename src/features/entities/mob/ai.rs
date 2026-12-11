@@ -98,19 +98,39 @@ impl Mob {
             self.update_hostile_ai(dt, player_pos, villager_pos)
         };
         let spider_seeking_dark = self.update_spider_darkness_ai(dt, world, pursuing_player);
-        let (following_player, returning_home, skittish_avoiding) = if villager_sheltering {
-            (false, false, false)
+        let (following_player, returning_home, skittish_avoiding, talking_to_player) =
+            if villager_sheltering {
+                (false, false, false, false)
+            } else {
+                self.update_passive_social_ai(player_pos, player_held)
+            };
+
+        let villager_social_or_routine = if self.kind == MobKind::Villager
+            && !villager_sheltering
+            && !following_player
+            && !returning_home
+            && !talking_to_player
+            && self.panic_timer <= 0.0
+        {
+            if self.talk_partner_id.is_some() && self.talk_timer > 0.0 {
+                // Active conversation is driven by `ai_villager_social::coordinate_villager_conversations`.
+                true
+            } else {
+                self.update_villager_routine_ai(dt, world, rng)
+            }
         } else {
-            self.update_passive_social_ai(player_pos, player_held)
+            false
         };
 
         if !pursuing_player
             && !seeking_shade
             && !spider_seeking_dark
             && !villager_sheltering
+            && !villager_social_or_routine
             && !following_player
             && !skittish_avoiding
             && !returning_home
+            && !talking_to_player
         {
             if self.kind == MobKind::Spider
                 && self.ai_state_is_moving
@@ -145,6 +165,12 @@ impl Mob {
         }
         if self.breed_cooldown > 0.0 {
             self.breed_cooldown = (self.breed_cooldown - dt).max(0.0);
+        }
+        if self.jump_cooldown > 0.0 {
+            self.jump_cooldown = (self.jump_cooldown - dt).max(0.0);
+        }
+        if self.talk_cooldown > 0.0 {
+            self.talk_cooldown = (self.talk_cooldown - dt).max(0.0);
         }
         if self.is_baby {
             self.age += dt;
@@ -291,7 +317,7 @@ impl Mob {
         &mut self,
         player_pos: Option<Vec3>,
         player_held: Option<BlockId>,
-    ) -> (bool, bool, bool) {
+    ) -> (bool, bool, bool, bool) {
         let mut following_player = false;
         if !self.kind.is_hostile() && self.panic_timer <= 0.0 {
             if let (Some(target), Some(held)) = (player_pos, player_held) {
@@ -318,7 +344,7 @@ impl Mob {
                 let leash_sq = if self.kind == MobKind::IronGolem {
                     24.0 * 24.0
                 } else {
-                    14.0 * 14.0
+                    18.0 * 18.0
                 };
                 let (dx, dz) = (home.x - self.pos.x, home.z - self.pos.z);
                 if dx * dx + dz * dz > leash_sq {
@@ -348,6 +374,7 @@ impl Mob {
             }
         }
 
+        let mut talking_to_player = false;
         if self.kind == MobKind::Villager
             && !following_player
             && !returning_home
@@ -360,11 +387,12 @@ impl Mob {
                     self.target_yaw = dx.atan2(dz);
                     self.head_yaw_offset = 0.0;
                     self.ai_state_is_moving = false;
+                    talking_to_player = true;
                 }
             }
         }
 
-        (following_player, returning_home, skittish_avoiding)
+        (following_player, returning_home, skittish_avoiding, talking_to_player)
     }
 
     fn update_idle_or_panic_wander<W: MobWorldView + ?Sized>(
@@ -377,39 +405,7 @@ impl Mob {
         if matches!(self.kind, MobKind::IronGolem | MobKind::FallenGuardian)
             && self.panic_timer <= 0.0
         {
-            if let Some(home) = self.home_pos {
-                let (radius, leash_sq) = if self.kind == MobKind::FallenGuardian {
-                    (8.5, 22.0 * 22.0)
-                } else {
-                    (11.0, 24.0 * 24.0)
-                };
-                let home_dx = home.x - self.pos.x;
-                let home_dz = home.z - self.pos.z;
-                if home_dx * home_dx + home_dz * home_dz > leash_sq {
-                    self.target_yaw = home_dx.atan2(home_dz);
-                    self.ai_state_is_moving = true;
-                    self.ai_timer = 1.0;
-                    self.head_yaw_offset = 0.0;
-                    return;
-                }
-                let waypoint_x = home.x + self.patrol_angle.cos() * radius;
-                let waypoint_z = home.z + self.patrol_angle.sin() * radius;
-                let dx = waypoint_x - self.pos.x;
-                let dz = waypoint_z - self.pos.z;
-                let dist_sq = dx * dx + dz * dz;
-                self.ai_timer -= dt;
-                if dist_sq < 2.5 * 2.5 || self.ai_timer <= 0.0 {
-                    self.patrol_angle = (self.patrol_angle + 0.72) % (PI * 2.0);
-                    let next_x = home.x + self.patrol_angle.cos() * radius;
-                    let next_z = home.z + self.patrol_angle.sin() * radius;
-                    self.target_yaw = (next_x - self.pos.x).atan2(next_z - self.pos.z);
-                    self.ai_state_is_moving = true;
-                    self.ai_timer = 4.5 + next_rng_f32(rng) * 3.0;
-                    self.head_yaw_offset = 0.0;
-                } else {
-                    self.target_yaw = dx.atan2(dz);
-                    self.ai_state_is_moving = true;
-                }
+            if self.update_golem_patrol_ai(dt, world, rng) {
                 return;
             }
         }
@@ -516,8 +512,16 @@ impl Mob {
 
         if in_water {
             self.velocity.y = (self.velocity.y + 12.0 * dt).min(1.8);
-            self.velocity.x *= (1.0 - 4.0 * dt).max(0.0);
-            self.velocity.z *= (1.0 - 4.0 * dt).max(0.0);
+            if matches!(self.kind, MobKind::Villager | MobKind::IronGolem)
+                && self.ai_state_is_moving
+            {
+                let forward = Vec3::new(self.yaw.sin(), 0.0, self.yaw.cos());
+                self.velocity.x += (forward.x * 1.4 - self.velocity.x) * (4.0 * dt).min(1.0);
+                self.velocity.z += (forward.z * 1.4 - self.velocity.z) * (4.0 * dt).min(1.0);
+            } else {
+                self.velocity.x *= (1.0 - 4.0 * dt).max(0.0);
+                self.velocity.z *= (1.0 - 4.0 * dt).max(0.0);
+            }
         } else {
             self.velocity.y -= MOB_GRAVITY * dt;
             let max_fall = if self.kind == MobKind::Chicken { -3.2 } else { -30.0 };
@@ -534,20 +538,45 @@ impl Mob {
         } else if hit_wall
             && (was_on_ground || in_water)
             && !self.is_dead
+            && self.jump_cooldown <= 0.0
             && (self.ai_state_is_moving || self.panic_timer > 0.0 || pursuing_player)
         {
+            let scale = if self.is_baby { 0.5 } else { 1.0 };
+            let hw = self.kind.half_width() * scale;
+            let h = self.kind.height() * scale;
             let forward = Vec3::new(self.yaw.sin(), 0.0, self.yaw.cos());
-            let check_dist = self.kind.half_width() + 0.35;
-            let check_pos = Vec3::new(
-                self.pos.x + forward.x * check_dist,
-                self.pos.y + 0.4,
-                self.pos.z + forward.z * check_dist,
-            );
-            let above_pos =
-                Vec3::new(check_pos.x, self.pos.y + self.kind.height() + 0.8, check_pos.z);
-            if !world.get_block(above_pos.floor_to_ivec()).is_solid() {
+            let check_dist = hw + 0.35;
+            let ahead_x = self.pos.x + forward.x * check_dist;
+            let ahead_z = self.pos.z + forward.z * check_dist;
+            let foot_y = self.pos.y.floor() as i32;
+            let door_blocking_villager = self.kind == MobKind::Villager
+                && (0..=1).any(|dy| {
+                    matches!(
+                        world.get_block(crate::core::math::IVec3::new(
+                            ahead_x.floor() as i32,
+                            foot_y + dy,
+                            ahead_z.floor() as i32,
+                        )),
+                        BlockId::Door | BlockId::DoorOpen
+                    )
+                });
+            // DLACZEGO: Sprawdzamy pełne AABB na `pos.y + 1.05` (realny zasięg skoku `v=6.8, g=22`),
+            // a nie `pos.y + height + 0.8` — dzięki temu Iron Golem i wieśniacy nie skaczą w nieskończoność
+            // na 2-3 blokowych ścianach, płotach ani drzwiach.
+            let step_y = self.pos.y + 1.05;
+            let can_clear_one_block = !door_blocking_villager
+                && !world.box_collides(
+                    Vec3::new(self.pos.x - hw, step_y, self.pos.z - hw),
+                    Vec3::new(self.pos.x + hw, step_y + h, self.pos.z + hw),
+                )
+                && !world.box_collides(
+                    Vec3::new(ahead_x - hw, step_y, ahead_z - hw),
+                    Vec3::new(ahead_x + hw, step_y + h, ahead_z + hw),
+                );
+            if can_clear_one_block {
                 self.velocity.y = 6.8;
                 self.on_ground = false;
+                self.jump_cooldown = 0.65;
             }
         }
 

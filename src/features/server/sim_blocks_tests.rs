@@ -243,3 +243,33 @@ fn planted_sapling_grows_into_tree_via_server_ticks() {
     assert!(grew, "sapling on grass under open sky should grow into a tree via normal random ticks");
 }
 
+#[test]
+fn gravel_falls_under_gravity_and_cascades_columns() {
+    let mut core = test_core();
+    let dim = DimensionId::Overworld;
+    core.world.ensure_chunk_sync(dim, 0, 0);
+    core.add_player(1, "Miner".into(), Some(0), true, (8.5, 50.0, 10.5), 0);
+
+    // Solid floor at y=45, air shaft y=46..=48, temporary stone support at y=49, 2-block gravel stack at y=50..=51.
+    core.world.set_block(dim, IVec3::new(8, 45, 8), BlockId::Stone);
+    for y in 46..=48 {
+        core.world.set_block(dim, IVec3::new(8, y, 8), BlockId::Air);
+    }
+    core.world.set_block(dim, IVec3::new(8, 49, 8), BlockId::Stone);
+    core.world.set_block(dim, IVec3::new(8, 50, 8), BlockId::Gravel);
+    core.world.set_block(dim, IVec3::new(8, 51, 8), BlockId::Gravel);
+
+    // Removing the support block below must cascade both stacked gravel blocks down to y=46 and y=47.
+    core.handle_block_change(1, 0, 8, 49, 8, BlockId::Air.to_u8())
+        .unwrap();
+    for _ in 0..24 {
+        core.tick(0.25);
+    }
+
+    assert_eq!(core.world.get_block(dim, IVec3::new(8, 46, 8)), BlockId::Gravel);
+    assert_eq!(core.world.get_block(dim, IVec3::new(8, 47, 8)), BlockId::Gravel);
+    assert_eq!(core.world.get_block(dim, IVec3::new(8, 50, 8)), BlockId::Air);
+    assert_eq!(core.world.get_block(dim, IVec3::new(8, 51, 8)), BlockId::Air);
+}
+
+

@@ -422,6 +422,12 @@ impl BlockId {
         matches!(self, BlockId::Bedrock | BlockId::Obsidian)
     }
 
+    /// Blocks affected by gravity when unsupported from below (sand, gravel).
+    #[inline(always)]
+    pub const fn is_falling_block(self) -> bool {
+        matches!(self, BlockId::Sand | BlockId::Gravel)
+    }
+
     pub fn spawn_mob_kind(self) -> Option<crate::gameplay::mob::MobKind> {
         use crate::gameplay::mob::MobKind;
         match self {

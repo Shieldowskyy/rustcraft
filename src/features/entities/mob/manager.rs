@@ -288,6 +288,13 @@ impl MobManager {
         });
         let mut tick_toggled_doors: HashSet<IVec3> = HashSet::new();
 
+        super::ai_villager_chat::coordinate_villager_conversations(
+            &mut self.mobs,
+            dt,
+            world,
+            &mut rng,
+        );
+
         let villagers: Vec<(usize, Vec3)> = self
             .mobs
             .iter()

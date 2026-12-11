@@ -42,6 +42,10 @@ impl<'a> MobWorldView for ServerWorldView<'a> {
         self.dim != DimensionId::Rether && self.sunlight_factor() >= 0.5
     }
 
+    fn day_fraction(&self) -> f32 {
+        self.time_of_day.rem_euclid(480.0) / 480.0
+    }
+
     fn sunlight_factor(&self) -> f32 {
         if self.dim == DimensionId::Rether {
             return 0.38;

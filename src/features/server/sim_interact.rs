@@ -50,7 +50,7 @@ pub(super) fn on_block_changed(
     prev_block: BlockId,
     new_block: BlockId,
 ) {
-    if new_block == BlockId::Sand {
+    if new_block.is_falling_block() {
         core.sim.active_sand.insert((dim, pos));
     } else {
         core.sim.active_sand.remove(&(dim, pos));
@@ -145,7 +145,7 @@ pub(super) fn on_block_changed(
         update_ruststone_network(core, dim, pos, 16);
     }
     for off in CARDINAL_OFFSETS {
-        if core.world.get_block(dim, pos + off) == BlockId::Sand {
+        if core.world.get_block(dim, pos + off).is_falling_block() {
             core.sim.active_sand.insert((dim, pos + off));
         }
     }

@@ -1392,6 +1392,201 @@ fn fallen_guardian_and_rether_audio_invariants() {
     }
 }
 
+#[test]
+fn iron_golem_does_not_endlessly_jump_or_spin_on_wall_obstacle() {
+    let mut world = flat_chunk_world(101, 20, BlockId::Grass);
+    world.time_of_day = 180.0;
+    // Build a 3-block-tall stone wall across x=10, z=5..=11.
+    for z in 5..=11 {
+        for y in 21..=23 {
+            world.set_block(IVec3::new(10, y, z), BlockId::Stone);
+        }
+    }
+
+    let mut manager = MobManager::new();
+    let id = manager.spawn_mob(MobKind::IronGolem, Vec3::new(8.2, 21.0, 8.5));
+    {
+        let g = manager.mobs.iter_mut().find(|m| m.id == id).unwrap();
+        g.on_ground = true;
+        g.home_pos = Some(Vec3::new(8.2, 21.0, 8.5));
+        g.patrol_target = Some(Vec3::new(13.0, 21.0, 8.5));
+        g.progress_anchor = g.pos;
+        g.ai_timer = 8.0;
+    }
+
+    let mut max_y = 21.0_f32;
+    let mut yaw_flips = 0u32;
+    let mut prev_yaw_delta_sign = 0i8;
+    let mut prev_yaw = 0.0_f32;
+    for step in 0..80 {
+        manager.update_for_players_with_spawning(0.05, &world, &[], false);
+        let g = manager.mobs.iter().find(|m| m.id == id).unwrap();
+        max_y = max_y.max(g.pos.y);
+        if step > 0 {
+            let delta = super::ai::wrap_angle_delta(g.yaw - prev_yaw);
+            if delta.abs() > 0.12 {
+                let sign = if delta > 0.0 { 1 } else { -1 };
+                if prev_yaw_delta_sign != 0 && sign != prev_yaw_delta_sign {
+                    yaw_flips += 1;
+                }
+                prev_yaw_delta_sign = sign;
+            }
+        }
+        prev_yaw = g.yaw;
+    }
+
+    assert!(
+        max_y < 21.4,
+        "Iron Golem must not jump repeatedly into a 3-block wall (max_y={})",
+        max_y
+    );
+    assert!(
+        yaw_flips < 8,
+        "Iron Golem must steer cleanly without spinning/oscillating (yaw_flips={})",
+        yaw_flips
+    );
+}
+
+#[test]
+fn villager_exits_closed_house_in_morning_without_snagging_on_door() {
+    let mut world = flat_chunk_world(102, 25, BlockId::Grass);
+    // Enclosed 5x5 house x=8..=12, z=6..=10, closed door at (8, 26..=27, 8).
+    for x in 8..=12 {
+        for z in 6..=10 {
+            world.set_block(IVec3::new(x, 25, z), BlockId::Planks);
+            world.set_block(IVec3::new(x, 29, z), BlockId::Planks);
+            if x == 8 || x == 12 || z == 6 || z == 10 {
+                for y in 26..=28 {
+                    let b = if x == 8 && z == 8 && y <= 27 {
+                        BlockId::Door
+                    } else {
+                        BlockId::Planks
+                    };
+                    world.set_block(IVec3::new(x, y, z), b);
+                }
+            }
+        }
+    }
+    // Place outdoor farmland workstation outside the door so Farmer heads outside.
+    world.set_block(IVec3::new(4, 25, 8), BlockId::FarmlandWet);
+    world.set_block(IVec3::new(4, 26, 8), BlockId::WheatCrop);
+    world.time_of_day = 150.0; // morning
+
+    let mut manager = MobManager::new();
+    let id = manager.spawn_mob(MobKind::Villager, Vec3::new(10.5, 26.0, 8.5));
+    {
+        let v = manager.mobs.iter_mut().find(|m| m.id == id).unwrap();
+        v.on_ground = true;
+        v.villager_profession = 0; // Farmer
+        v.home_pos = Some(Vec3::new(6.5, 26.0, 8.5));
+        v.routine_timer = 0.0;
+    }
+
+    let mut opened_door = false;
+    for _ in 0..160 {
+        manager.update(0.05, &world, Vec3::new(1.0, 26.0, 1.0), None, true);
+        for (pos, blk) in manager.pending_block_changes.drain(..) {
+            if blk == BlockId::DoorOpen {
+                opened_door = true;
+            }
+            world.set_block(pos, blk);
+        }
+    }
+
+    let v = manager.mobs.iter().find(|m| m.id == id).unwrap();
+    assert!(opened_door, "Villager should open the closed door to exit in the morning");
+    assert!(
+        !v.is_indoors(&world),
+        "Villager should cleanly exit the house through the open door lane (pos={:?})",
+        v.pos
+    );
+    assert_eq!(
+        world.get_block(IVec3::new(8, 26, 8)),
+        BlockId::Door,
+        "Villager should close the door behind them after exiting"
+    );
+}
+
+#[test]
+fn villager_avoids_climbing_and_falling_into_village_well() {
+    let mut world = flat_chunk_world(103, 20, BlockId::Grass);
+    world.time_of_day = 200.0;
+    // Build a CenterWell at (8, 20, 8): 3x3 stone rim at y=21 with water shaft at (8, 17..=20, 8).
+    for dx in -1..=1 {
+        for dz in -1..=1 {
+            if dx == 0 && dz == 0 {
+                for y in 17..=20 {
+                    world.set_block(IVec3::new(8, y, 8), BlockId::Water);
+                }
+                world.set_block(IVec3::new(8, 21, 8), BlockId::Air);
+            } else {
+                world.set_block(IVec3::new(8 + dx, 21, 8 + dz), BlockId::Cobblestone);
+            }
+        }
+    }
+
+    let mut manager = MobManager::new();
+    let id = manager.spawn_mob(MobKind::Villager, Vec3::new(6.2, 21.0, 8.5));
+    {
+        let v = manager.mobs.iter_mut().find(|m| m.id == id).unwrap();
+        v.on_ground = true;
+        v.home_pos = Some(Vec3::new(8.5, 21.0, 8.5));
+        v.routine_target = Some(Vec3::new(11.5, 21.0, 8.5)); // Directly across the well!
+        v.routine_timer = 0.0;
+    }
+
+    for _ in 0..100 {
+        manager.update_for_players_with_spawning(0.05, &world, &[], false);
+        let v = manager.mobs.iter().find(|m| m.id == id).unwrap();
+        assert!(
+            !v.in_water && v.pos.y >= 20.8,
+            "Villager must not climb onto well rim and fall into well water (pos={:?}, in_water={})",
+            v.pos,
+            v.in_water
+        );
+    }
+}
+
+#[test]
+fn villagers_initiate_conversation_face_each_other_and_speak() {
+    let mut world = flat_chunk_world(104, 20, BlockId::Grass);
+    world.time_of_day = 280.0; // afternoon gathering
+
+    let mut manager = MobManager::new();
+    let id_a = manager.spawn_mob(MobKind::Villager, Vec3::new(6.5, 21.0, 8.5));
+    let id_b = manager.spawn_mob(MobKind::Villager, Vec3::new(9.5, 21.0, 8.5));
+    for m in &mut manager.mobs {
+        m.on_ground = true;
+        m.talk_cooldown = 0.0;
+        m.ambient_sound_timer = 99.0;
+    }
+
+    let mut paired = false;
+    let mut spoke_count = 0u32;
+    for _ in 0..60 {
+        manager.update_for_players_with_spawning(0.05, &world, &[], false);
+        let a = manager.mobs.iter().find(|m| m.id == id_a).unwrap();
+        let b = manager.mobs.iter().find(|m| m.id == id_b).unwrap();
+        if a.talk_partner_id == Some(id_b) && b.talk_partner_id == Some(id_a) {
+            paired = true;
+        }
+        for m in &mut manager.mobs {
+            if m.pending_sound == Some(SoundId::VillagerIdle) {
+                spoke_count += 1;
+                m.pending_sound = None;
+            }
+        }
+    }
+
+    assert!(paired, "Nearby daytime villagers should pair up for a conversation");
+    assert!(
+        spoke_count >= 2,
+        "Conversing villagers should take turns emitting VillagerIdle voice cues (count={})",
+        spoke_count
+    );
+}
+
+
 
 
 

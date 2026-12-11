@@ -273,7 +273,7 @@ impl World {
             }
 
             if matches!(block, BlockId::Water | BlockId::Lava) { self.set_fluid_level(pos, 8); }
-            if block == BlockId::Sand { self.active_sand.insert(pos); } else { self.active_sand.remove(&pos); }
+            if block.is_falling_block() { self.active_sand.insert(pos); } else { self.active_sand.remove(&pos); }
             self.spatial_index.update_block(
                 pos,
                 block == BlockId::Torch,
@@ -294,7 +294,7 @@ impl World {
 
             for offset in CARDINAL_OFFSETS {
                 let neighbor = pos + offset;
-                if self.get_block(neighbor) == BlockId::Sand {
+                if self.get_block(neighbor).is_falling_block() {
                     self.active_sand.insert(neighbor);
                 }
             }
