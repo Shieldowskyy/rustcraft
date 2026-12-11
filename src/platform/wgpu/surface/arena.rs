@@ -244,17 +244,34 @@ impl ArenaSlab {
         true
     }
 
+    #[inline]
+    fn padded_span_verts(&self, count: u32) -> u32 {
+        if count == 0 {
+            return 0;
+        }
+        // DLACZEGO: Reserve ~6% (64..=512 verts) of in-place edit headroom per chunk span so
+        // placing/breaking blocks overwrites the existing VRAM span via `queue.write_buffer`
+        // instead of reallocating spans or triggering slab-growth copies on every edit.
+        let slack = (count >> 4).clamp(64, 512);
+        let cap_aligned = self.max_capacity_verts & !15;
+        count.saturating_add(slack).min(cap_aligned).max(count)
+    }
+
     fn can_fit_chunk(&self, key: &(i32, i32), o_len: u32, c_len: u32, t_len: u32) -> bool {
         if let Some(&slot) = self.key_to_slot.get(key) {
             let e = self.entries[slot];
-            let need_o = if o_len <= e.opaque.capacity_verts { 0 } else { o_len };
-            let need_c = if c_len <= e.cutout.capacity_verts { 0 } else { c_len };
-            let need_t = if t_len <= e.transparent.capacity_verts { 0 } else { t_len };
+            let need_o = if o_len <= e.opaque.capacity_verts { 0 } else { self.padded_span_verts(o_len) };
+            let need_c = if c_len <= e.cutout.capacity_verts { 0 } else { self.padded_span_verts(c_len) };
+            let need_t = if t_len <= e.transparent.capacity_verts { 0 } else { self.padded_span_verts(t_len) };
             self.allocator
                 .can_alloc_triple(need_o, need_c, need_t, self.max_capacity_verts)
         } else {
-            self.allocator
-                .can_alloc_triple(o_len, c_len, t_len, self.max_capacity_verts)
+            self.allocator.can_alloc_triple(
+                self.padded_span_verts(o_len),
+                self.padded_span_verts(c_len),
+                self.padded_span_verts(t_len),
+                self.max_capacity_verts,
+            )
         }
     }
 
@@ -281,7 +298,8 @@ impl ArenaSlab {
         } else {
             self.allocator
                 .free(existing.first_vertex, existing.capacity_verts);
-            let (first, cap) = self.allocator.alloc(count);
+            let alloc_verts = self.padded_span_verts(count);
+            let (first, cap) = self.allocator.alloc(alloc_verts);
             let ok = self.ensure_capacity(device, queue, first + cap, slab_idx);
             debug_assert!(ok, "can_fit_chunk pre-validated slab capacity");
             VertexSpan {

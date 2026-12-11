@@ -3,14 +3,12 @@
 
 use crate::core::math::Mat4;
 use crate::features::entities::mob::Mob;
-use crate::features::meshing::{
-    build_chunk_mesh_from_job, build_chunk_mesh_from_job_limited, NUM_SUBCHUNKS, SUBCHUNK_SIZE,
-};
+use crate::features::meshing::{NUM_SUBCHUNKS, SUBCHUNK_SIZE};
 use crate::features::player::Camera;
 use crate::features::rendering::atlas::TextureId;
 use crate::features::rendering::chunk_spawn_y_offset;
 use crate::features::world::{DimensionId, CHUNK_SIZE_X, CHUNK_SIZE_Y, CHUNK_SIZE_Z, World};
-use crate::platform::{capabilities, threading};
+use crate::platform::threading;
 
 use super::clip::{clip_near_ao, orient_screen_triangle, project_to_screen_ao, to_clip_ao};
 use super::portal::{populate_portal_mob_tris, populate_portal_player_tris};
@@ -183,15 +181,14 @@ impl Renderer {
         const MAX_IN_FLIGHT_MESH_JOBS: usize = 48;
         const MAX_NEW_MESH_JOBS_PER_FRAME: usize = 24;
         const MAX_GPU_STAGED_MESHES: usize = 64;
-        const MAX_SYNC_URGENT_REMESHES_PER_FRAME: usize = 4;
 
         let (cam_cx, cam_cz, _, _) = World::world_to_chunk(
             camera.position.x.floor() as i32,
             camera.position.z.floor() as i32,
         );
 
-        // Express lane for player/server block edits (`urgent_dirty`): remesh nearest edits
-        // synchronously in the same frame and push overflow to the urgent AsyncMesher lane.
+        // DLACZEGO: Dispatch player/server block edits (`urgent_dirty`) to the dedicated urgent
+        // AsyncMesher lane so edits never freeze the render thread or stall behind background streaming.
         self.dirty_candidates.clear();
         for (&key, chunk) in &world.chunks {
             if chunk.urgent_dirty {
@@ -203,25 +200,15 @@ impl Renderer {
         if !self.dirty_candidates.is_empty() {
             self.dirty_candidates
                 .sort_unstable_by_key(|&(_, dist_sq, _)| dist_sq);
-            let max_tris = capabilities().max_chunk_mesh_triangles;
             let urgent_keys: Vec<(i32, i32)> =
                 self.dirty_candidates.iter().map(|&(_, _, k)| k).collect();
-            for (idx, key) in urgent_keys.into_iter().enumerate() {
+            for key in urgent_keys {
                 if let Some(chunk) = world.chunks.get_mut(&key) {
                     chunk.urgent_dirty = false;
                     chunk.dirty = false;
                 }
                 if let Some(job) = world.create_mesh_job(key) {
-                    if idx < MAX_SYNC_URGENT_REMESHES_PER_FRAME {
-                        self.async_mesher
-                            .record_sync_override(world.active_dimension, key);
-                        self.pending_mesh_keys.remove(&key);
-                        let mesh = match max_tris {
-                            Some(limit) => build_chunk_mesh_from_job_limited(&job, limit),
-                            None => build_chunk_mesh_from_job(&job),
-                        };
-                        self.mesh_cache.insert(key, mesh);
-                    } else if self.async_mesher.submit_urgent_job(job) {
+                    if self.async_mesher.submit_urgent_job(job) {
                         self.pending_mesh_keys.insert(key);
                     } else if let Some(chunk) = world.chunks.get_mut(&key) {
                         chunk.urgent_dirty = true;

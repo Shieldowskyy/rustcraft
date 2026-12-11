@@ -65,7 +65,7 @@ impl QueueState {
 }
 
 pub struct AsyncMesher {
-    queue: Arc<(Mutex<QueueState>, Condvar)>,
+    queue: Arc<(Mutex<QueueState>, Condvar, Condvar)>,
     res_rx: Receiver<MeshResult>,
     res_tx: Sender<MeshResult>,
     worker_count: usize,
@@ -86,6 +86,79 @@ fn build_mesh_for_job(job: &ChunkMeshJob, max_triangles: Option<usize>) -> Vec<T
     }
 }
 
+fn spawn_mesher_worker(
+    name: String,
+    affinity_idx: usize,
+    urgent_only: bool,
+    max_triangles: Option<usize>,
+    queue: Arc<(Mutex<QueueState>, Condvar, Condvar)>,
+    res_tx: Sender<MeshResult>,
+) -> bool {
+    std::thread::Builder::new()
+        .name(name)
+        .spawn(move || {
+            configure_worker_thread_affinity(affinity_idx, true);
+
+            let (lock, urgent_cvar, any_cvar) = &*queue;
+            loop {
+                let task = {
+                    let Ok(mut state) = lock.lock() else {
+                        break;
+                    };
+                    loop {
+                        if state.closed {
+                            break None;
+                        }
+                        // DLACZEGO: Dedicated urgent worker never picks up background streaming
+                        // chunks so player block edits start within microseconds on another core
+                        // even when all background workers are busy on heavy 128-high terrain.
+                        let next_job = if urgent_only {
+                            state.urgent.pop_front()
+                        } else {
+                            state
+                                .urgent
+                                .pop_front()
+                                .or_else(|| state.background.pop_front())
+                        };
+                        if let Some(q) = next_job {
+                            if !state.is_current(
+                                q.generation,
+                                q.seq,
+                                q.job.dimension,
+                                q.job.key,
+                            ) {
+                                continue;
+                            }
+                            break Some(q);
+                        }
+                        let cvar = if urgent_only { urgent_cvar } else { any_cvar };
+                        state = match cvar.wait(state) {
+                            Ok(guard) => guard,
+                            Err(_) => break None,
+                        };
+                    }
+                };
+
+                let Some(q) = task else {
+                    break;
+                };
+                let key = q.job.key;
+                let dim = q.job.dimension;
+                let mesh = build_mesh_for_job(&q.job, max_triangles);
+                let still_current = lock
+                    .lock()
+                    .map_or(false, |s| s.is_current(q.generation, q.seq, dim, key));
+                if !still_current {
+                    continue;
+                }
+                if res_tx.send((q.generation, q.seq, dim, key, mesh)).is_err() {
+                    break;
+                }
+            }
+        })
+        .is_ok()
+}
+
 impl AsyncMesher {
     pub fn new() -> Self {
         Self::with_max_triangles(capabilities().max_chunk_mesh_triangles)
@@ -96,75 +169,33 @@ impl AsyncMesher {
     }
 
     pub(crate) fn with_worker_count(max_triangles: Option<usize>, num_threads: usize) -> Self {
-        let queue = Arc::new((Mutex::new(QueueState::new()), Condvar::new()));
+        let queue = Arc::new((Mutex::new(QueueState::new()), Condvar::new(), Condvar::new()));
         let (res_tx, res_rx) = std::sync::mpsc::channel::<MeshResult>();
 
         let mut worker_count = 0usize;
         for i in 0..num_threads {
-            let queue_clone = Arc::clone(&queue);
-            let res_tx_clone = res_tx.clone();
-            let spawn_result = std::thread::Builder::new()
-                .name(format!("chunk_mesh_{}", i))
-                .spawn(move || {
-                    configure_worker_thread_affinity(i, true);
-
-                    let (lock, cvar) = &*queue_clone;
-                    loop {
-                        let task = {
-                            let Ok(mut state) = lock.lock() else {
-                                break;
-                            };
-                            loop {
-                                if state.closed {
-                                    break None;
-                                }
-                                // DLACZEGO: Always drain urgent player/server block edits ahead of
-                                // background streaming chunks so 64-job queues never stall edits.
-                                if let Some(q) = state
-                                    .urgent
-                                    .pop_front()
-                                    .or_else(|| state.background.pop_front())
-                                {
-                                    if !state.is_current(
-                                        q.generation,
-                                        q.seq,
-                                        q.job.dimension,
-                                        q.job.key,
-                                    ) {
-                                        continue;
-                                    }
-                                    break Some(q);
-                                }
-                                state = match cvar.wait(state) {
-                                    Ok(guard) => guard,
-                                    Err(_) => break None,
-                                };
-                            }
-                        };
-
-                        let Some(q) = task else {
-                            break;
-                        };
-                        let key = q.job.key;
-                        let dim = q.job.dimension;
-                        let mesh = build_mesh_for_job(&q.job, max_triangles);
-                        let still_current = lock
-                            .lock()
-                            .map_or(false, |s| s.is_current(q.generation, q.seq, dim, key));
-                        if !still_current {
-                            continue;
-                        }
-                        if res_tx_clone
-                            .send((q.generation, q.seq, dim, key, mesh))
-                            .is_err()
-                        {
-                            break;
-                        }
-                    }
-                });
-            if spawn_result.is_ok() {
+            if spawn_mesher_worker(
+                format!("chunk_mesh_{}", i),
+                i,
+                false,
+                max_triangles,
+                Arc::clone(&queue),
+                res_tx.clone(),
+            ) {
                 worker_count += 1;
             }
+        }
+        if num_threads > 0
+            && spawn_mesher_worker(
+                "chunk_mesh_urgent".to_string(),
+                num_threads,
+                true,
+                max_triangles,
+                Arc::clone(&queue),
+                res_tx.clone(),
+            )
+        {
+            worker_count += 1;
         }
 
         Self {
@@ -187,7 +218,7 @@ impl AsyncMesher {
     fn submit_job_with_priority(&self, job: ChunkMeshJob, urgent: bool) -> bool {
         let key = job.key;
         let dim = job.dimension;
-        let (lock, cvar) = &*self.queue;
+        let (lock, urgent_cvar, any_cvar) = &*self.queue;
         let Ok(mut state) = lock.lock() else {
             return false;
         };
@@ -210,17 +241,19 @@ impl AsyncMesher {
         };
         if urgent {
             state.urgent.push_back(entry);
+            urgent_cvar.notify_one();
+            any_cvar.notify_one();
         } else {
             state.background.push_back(entry);
+            any_cvar.notify_one();
         }
-        cvar.notify_one();
         true
     }
 
     /// Marks `(dim, key)` as freshly meshed synchronously on the caller thread, cancelling any
     /// queued background job and ensuring any already in-flight worker result is dropped on drain.
     pub fn record_sync_override(&self, dim: DimensionId, key: (i32, i32)) {
-        let (lock, _) = &*self.queue;
+        let (lock, _, _) = &*self.queue;
         if let Ok(mut state) = lock.lock() {
             let _ = state.allocate_seq(dim, key);
             state.remove_queued_for(dim, key);
@@ -229,7 +262,7 @@ impl AsyncMesher {
 
     pub fn drain_completed(&self) -> Vec<(DimensionId, (i32, i32), Vec<Triangle>)> {
         let mut completed = Vec::new();
-        let (lock, _) = &*self.queue;
+        let (lock, _, _) = &*self.queue;
         let Ok(state) = lock.lock() else {
             return completed;
         };
@@ -242,7 +275,7 @@ impl AsyncMesher {
     }
 
     pub fn invalidate_pending(&mut self) {
-        let (lock, _) = &*self.queue;
+        let (lock, _, _) = &*self.queue;
         if let Ok(mut state) = lock.lock() {
             state.generation = state.generation.wrapping_add(1);
             state.urgent.clear();
@@ -254,7 +287,7 @@ impl AsyncMesher {
 
     /// Creates a zero-thread inert mesher when 3D world rendering uses an external GPU pipeline.
     pub fn disabled() -> Self {
-        let queue = Arc::new((Mutex::new(QueueState::new()), Condvar::new()));
+        let queue = Arc::new((Mutex::new(QueueState::new()), Condvar::new(), Condvar::new()));
         let (res_tx, res_rx) = std::sync::mpsc::channel::<MeshResult>();
         Self {
             queue,
@@ -268,12 +301,13 @@ impl AsyncMesher {
 
 impl Drop for AsyncMesher {
     fn drop(&mut self) {
-        let (lock, cvar) = &*self.queue;
+        let (lock, urgent_cvar, any_cvar) = &*self.queue;
         if let Ok(mut state) = lock.lock() {
             state.closed = true;
             state.urgent.clear();
             state.background.clear();
-            cvar.notify_all();
+            urgent_cvar.notify_all();
+            any_cvar.notify_all();
         }
     }
 }

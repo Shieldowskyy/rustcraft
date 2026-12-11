@@ -852,5 +852,71 @@ fn async_mesher_urgent_resubmit_supersedes_older_queued_snapshot() {
     assert_eq!(mesh.len(), 24, "urgent resubmit must return updated 2-block mesh");
 }
 
+#[test]
+fn async_mesher_dedicated_urgent_worker_bypasses_saturated_background_workers() {
+    let mut world = empty_superflat_world();
+    for cx in 0..32 {
+        let mut c = empty_chunk(cx, 0);
+        fill_dense_caves(&mut c);
+        world.chunks.insert((cx, 0), c);
+    }
+    let mut urgent_chunk = empty_chunk(77, 77);
+    urgent_chunk.set_local(8, 20, 8, BlockId::Stone);
+    world.chunks.insert((77, 77), urgent_chunk);
+
+    let mesher = AsyncMesher::with_worker_count(None, 2);
+    for cx in 0..32 {
+        assert!(mesher.submit_job(world.create_mesh_job((cx, 0)).unwrap()));
+    }
+    assert!(mesher.submit_urgent_job(world.create_mesh_job((77, 77)).unwrap()));
+
+    let mut seen = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        for (_, key, _) in mesher.drain_completed() {
+            seen.push(key);
+        }
+        if seen.contains(&(77, 77)) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let pos = seen
+        .iter()
+        .position(|&k| k == (77, 77))
+        .expect("dedicated urgent worker did not finish (77, 77) promptly");
+    assert!(
+        pos <= 3,
+        "dedicated urgent worker must complete edit ahead of saturated background queue, finished at index {pos}: {:?}",
+        seen
+    );
+}
+
+#[test]
+fn unchanged_block_edit_does_not_mark_chunk_or_neighbor_urgent_dirty() {
+    let mut world = empty_superflat_world();
+    let mut c0 = empty_chunk(0, 0);
+    c0.set_local(0, 20, 4, BlockId::Stone);
+    c0.dirty = false;
+    c0.urgent_dirty = false;
+    let prev_seq = c0.edit_seq;
+
+    let mut nb = empty_chunk(-1, 0);
+    nb.dirty = false;
+    nb.urgent_dirty = false;
+
+    world.chunks.insert((0, 0), c0);
+    world.chunks.insert((-1, 0), nb);
+
+    // Identical write (e.g. server BlockChange echo confirming local prediction) must be a no-op.
+    world.set_block(IVec3::new(0, 20, 4), BlockId::Stone);
+    let c0_after = world.chunks.get(&(0, 0)).unwrap();
+    let nb_after = world.chunks.get(&(-1, 0)).unwrap();
+    assert!(!c0_after.dirty && !c0_after.urgent_dirty);
+    assert_eq!(c0_after.edit_seq, prev_seq);
+    assert!(!nb_after.dirty && !nb_after.urgent_dirty);
+}
+
+
 
 

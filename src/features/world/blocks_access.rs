@@ -299,10 +299,12 @@ impl World {
                 }
             }
 
-            if lx == 0 { self.mark_urgent_dirty(cx - 1, cz); }
-            if lx == CHUNK_SIZE_X - 1 { self.mark_urgent_dirty(cx + 1, cz); }
-            if lz == 0 { self.mark_urgent_dirty(cx, cz - 1); }
-            if lz == CHUNK_SIZE_Z - 1 { self.mark_urgent_dirty(cx, cz + 1); }
+            if changed {
+                if lx == 0 { self.mark_urgent_dirty(cx - 1, cz); }
+                if lx == CHUNK_SIZE_X - 1 { self.mark_urgent_dirty(cx + 1, cz); }
+                if lz == 0 { self.mark_urgent_dirty(cx, cz - 1); }
+                if lz == CHUNK_SIZE_Z - 1 { self.mark_urgent_dirty(cx, cz + 1); }
+            }
 
             let light_source_changed = previous_block == BlockId::Torch
             || block == BlockId::Torch

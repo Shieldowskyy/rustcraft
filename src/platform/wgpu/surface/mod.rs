@@ -376,7 +376,7 @@ impl WgpuSurfaceRenderer {
             width: sw,
             height: sh,
             present_mode,
-            desired_maximum_frame_latency: 1,
+            desired_maximum_frame_latency: 2,
             alpha_mode: caps
                 .alpha_modes
                 .first()

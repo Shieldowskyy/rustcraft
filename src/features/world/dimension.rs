@@ -318,6 +318,7 @@ pub(super) fn apply_block_overrides_map(
     chunk: &mut Chunk,
 ) {
     if let Some(overrides) = overrides_map.get(&(chunk.cx, chunk.cz)) {
+        let was_urgent = chunk.urgent_dirty;
         for (&pos, &block) in overrides {
             let lx = pos.x & 15;
             let lz = pos.z & 15;
@@ -325,6 +326,9 @@ pub(super) fn apply_block_overrides_map(
                 chunk.set_local(lx, pos.y, lz, BlockId::from_u8(block));
             }
         }
+        // DLACZEGO: Replaying saved overrides during initial chunk load belongs to the normal
+        // background streaming lane, not the player-edit urgent lane.
+        chunk.urgent_dirty = was_urgent;
     }
 }
 

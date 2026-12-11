@@ -158,19 +158,30 @@ impl Chunk {
 
     #[inline(always)]
     pub fn set_local(&mut self, x: i32, y: i32, z: i32, b: BlockId) {
-        if (x as u32) < CHUNK_SIZE_X as u32 && (y as u32) < CHUNK_SIZE_Y as u32 && (z as u32) < CHUNK_SIZE_Z as u32 {
+        if (x as u32) < CHUNK_SIZE_X as u32
+            && (y as u32) < CHUNK_SIZE_Y as u32
+            && (z as u32) < CHUNK_SIZE_Z as u32
+        {
             let idx = Chunk::index(x, y, z);
-            Arc::make_mut(&mut self.blocks)[idx] = b.to_u8();
+            let b_u8 = b.to_u8();
+            let mut modified = false;
+            if self.blocks[idx] != b_u8 {
+                Arc::make_mut(&mut self.blocks)[idx] = b_u8;
+                modified = true;
+            }
             if !matches!(b, BlockId::Water | BlockId::Lava) {
                 if let Some(fm) = &mut self.fluid_meta {
                     if fm[idx] != 0 {
                         Arc::make_mut(fm)[idx] = 0;
+                        modified = true;
                     }
                 }
             }
-            self.dirty = true;
-            self.urgent_dirty = true;
-            self.edit_seq = self.edit_seq.wrapping_add(1);
+            if modified {
+                self.dirty = true;
+                self.urgent_dirty = true;
+                self.edit_seq = self.edit_seq.wrapping_add(1);
+            }
         }
     }
 

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use crate::app::{GameState, RustCraftApp};
 use crate::core::math::{Mat4, Vec3};
 use crate::features::blocks::BlockId;
-use crate::features::meshing::{build_chunk_mesh_from_job, NUM_SUBCHUNKS};
+use crate::features::meshing::NUM_SUBCHUNKS;
 use crate::features::rendering::chunk_spawn_y_offset;
 use crate::features::rendering::software::FrustumPlanes;
 use crate::features::world::{DimensionId, PortalRenderView, World};
@@ -284,12 +284,11 @@ impl WgpuSurfaceRenderer {
         const MAX_IN_FLIGHT_MESH_JOBS: usize = 64;
         const MAX_NEW_MESH_JOBS_PER_FRAME: usize = 32;
         const MAX_GPU_STAGED_MESHES: usize = 96;
-        const MAX_SYNC_URGENT_REMESHES_PER_FRAME: usize = 4;
 
-        // DLACZEGO: Player/server block edits (`urgent_dirty`) must never stall behind 64-chunk
-        // terrain streaming queues or already-pending stale jobs. Remesh the closest edits
-        // synchronously in the same frame and push any overflow (e.g. TNT / `/fill`) to the
-        // high-priority AsyncMesher lane bypassing the background in-flight cap.
+        // DLACZEGO: Player/server block edits (`urgent_dirty`) must neither freeze the main
+        // render thread with synchronous 16x128x16 meshing nor stall behind 64-chunk terrain
+        // streaming queues. Dispatch them immediately to the dedicated `chunk_mesh_urgent` lane,
+        // bypassing the background in-flight cap and `pending_mesh_keys` double-wait.
         self.dirty_candidates.clear();
         for (&key, chunk) in &world.chunks {
             if chunk.urgent_dirty {
@@ -303,19 +302,13 @@ impl WgpuSurfaceRenderer {
                 .sort_unstable_by_key(|&(_, dist_sq, _)| dist_sq);
             let urgent_keys: Vec<(i32, i32)> =
                 self.dirty_candidates.iter().map(|&(_, _, k)| k).collect();
-            for (idx, key) in urgent_keys.into_iter().enumerate() {
+            for key in urgent_keys {
                 if let Some(chunk) = world.chunks.get_mut(&key) {
                     chunk.urgent_dirty = false;
                     chunk.dirty = false;
                 }
                 if let Some(job) = world.create_mesh_job(key) {
-                    if idx < MAX_SYNC_URGENT_REMESHES_PER_FRAME {
-                        self.async_mesher
-                            .record_sync_override(world.active_dimension, key);
-                        self.pending_mesh_keys.remove(&key);
-                        let tris = build_chunk_mesh_from_job(&job);
-                        self.mesh_cache.insert(key, tris);
-                    } else if self.async_mesher.submit_urgent_job(job) {
+                    if self.async_mesher.submit_urgent_job(job) {
                         self.pending_mesh_keys.insert(key);
                     } else if let Some(chunk) = world.chunks.get_mut(&key) {
                         chunk.urgent_dirty = true;
