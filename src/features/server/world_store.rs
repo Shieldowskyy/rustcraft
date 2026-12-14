@@ -21,6 +21,9 @@ pub struct ServerChunk {
     pub(super) compress_pending: bool,
     pub(super) edit_seq: u64,
     pub last_used_tick: u64,
+    pub inhabited_ticks: u64,
+    pub last_player_edit_tick: u64,
+    pub player_edit_count: u32,
 }
 
 impl ServerChunk {
@@ -41,6 +44,9 @@ impl ServerChunk {
             compress_pending: false,
             edit_seq: 0,
             last_used_tick: tick,
+            inhabited_ticks: 0,
+            last_player_edit_tick: 0,
+            player_edit_count: 0,
         }
     }
 }
@@ -328,6 +334,53 @@ impl ServerWorld {
         self.dim_map(dim)
             .get(&(cx, cz))
             .map_or(BlockId::Air, |sc| sc.chunk.get_local(lx, pos.y, lz))
+    }
+
+    pub fn peek_block_with_meta(&self, dim: DimensionId, pos: IVec3) -> Option<(BlockId, u8)> {
+        if (pos.y as u32) >= CHUNK_SIZE_Y as u32 {
+            return None;
+        }
+        let (cx, cz, lx, lz) = World::world_to_chunk(pos.x, pos.z);
+        let sc = self.dim_map(dim).get(&(cx, cz))?;
+        Some((
+            sc.chunk.get_local(lx, pos.y, lz),
+            sc.chunk.get_fluid_meta(lx, pos.y, lz),
+        ))
+    }
+
+    pub(super) fn set_block_with_meta_tracked(
+        &mut self,
+        dim: DimensionId,
+        pos: IVec3,
+        block: BlockId,
+        meta: u8,
+        player_edit: bool,
+        edit_tick: u64,
+    ) -> Option<(BlockId, u8)> {
+        if (pos.y as u32) >= CHUNK_SIZE_Y as u32 {
+            return None;
+        }
+        let (cx, cz, lx, lz) = World::world_to_chunk(pos.x, pos.z);
+        let tick = self.tick_counter;
+        let sc = self.dim_map_mut(dim).get_mut(&(cx, cz))?;
+        let old_block = sc.chunk.get_local(lx, pos.y, lz);
+        let old_meta = sc.chunk.get_fluid_meta(lx, pos.y, lz);
+        if old_block != block || old_meta != meta {
+            sc.chunk.set_local(lx, pos.y, lz, block);
+            if sc.chunk.get_fluid_meta(lx, pos.y, lz) != meta {
+                sc.chunk.set_fluid_meta(lx, pos.y, lz, meta);
+            }
+            sc.dirty_disk = true;
+            sc.compressed_cache = None;
+            sc.compress_pending = false;
+            sc.edit_seq = sc.edit_seq.wrapping_add(1);
+            sc.last_used_tick = tick;
+            if player_edit {
+                sc.last_player_edit_tick = edit_tick.max(1);
+                sc.player_edit_count = sc.player_edit_count.saturating_add(1);
+            }
+        }
+        Some((old_block, old_meta))
     }
 
     pub fn set_block(&mut self, dim: DimensionId, pos: IVec3, block: BlockId) -> bool {

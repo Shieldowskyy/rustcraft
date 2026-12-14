@@ -344,7 +344,14 @@ pub(super) fn handle_world_player_region_entity(
             };
             let block = parse_block_value(blk_arg)
                 .ok_or_else(|| LuaError::InvalidApi("worlds.set_block unknown block".to_string()))?;
-            let changed = core.set_block_in_world(wid, pos, block, 0);
+            let changed = core.set_block_in_world_by(
+                wid,
+                pos,
+                block,
+                0,
+                crate::features::server::BlockActor::Script(plugin.owner),
+                crate::features::server::ChangeCause::Script,
+            );
             Ok(HostAction::Return(vec![LuaValue::Bool(changed)]))
         }
         HostFn::WorldsFill => {
@@ -367,7 +374,15 @@ pub(super) fn handle_world_player_region_entity(
             let block = parse_block_value(blk_arg)
                 .ok_or_else(|| LuaError::InvalidApi("worlds.fill unknown block".to_string()))?;
             let count = core
-                .fill_in_world(wid, a, b, block, MAX_FILL_VOLUME)
+                .fill_in_world_by(
+                    wid,
+                    a,
+                    b,
+                    block,
+                    MAX_FILL_VOLUME,
+                    crate::features::server::BlockActor::Script(plugin.owner),
+                    crate::features::server::ChangeCause::Script,
+                )
                 .map_err(|e| LuaError::Runtime(e.to_string()))?;
             Ok(HostAction::Return(vec![LuaValue::Int(count as i64)]))
         }

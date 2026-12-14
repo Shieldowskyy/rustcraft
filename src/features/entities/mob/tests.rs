@@ -362,7 +362,7 @@ fn test_ground_mob_steers_around_walls() {
         }
     }
 
-    let mob = Mob::new(1, MobKind::Pig, Vec3::new(8.5, 11.0, 8.5));
+    let mut mob = Mob::new(1, MobKind::Pig, Vec3::new(8.5, 11.0, 8.5));
     let detour_yaw = mob
         .navigation_yaw(&world, 0.0)
         .expect("a clear route around the wall should exist");
@@ -1209,7 +1209,7 @@ fn test_mob_still_avoids_tall_cliffs_and_lava() {
             cliff_world.set_block(IVec3::new(x, 16, z), BlockId::Grass);
         }
     }
-    let mob = Mob::new(3, MobKind::Cow, Vec3::new(8.5, 21.0, 8.6));
+    let mut mob = Mob::new(3, MobKind::Cow, Vec3::new(8.5, 21.0, 8.6));
     let safe_yaw = mob
         .navigation_yaw(&cliff_world, 0.0)
         .expect("sideways flat ground should remain available");

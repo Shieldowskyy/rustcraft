@@ -491,22 +491,48 @@ impl ServerCore {
         block: BlockId,
         meta: u8,
     ) -> bool {
+        self.set_block_in_world_by(
+            world_id,
+            pos,
+            block,
+            meta,
+            super::block_change::BlockActor::Script(OwnerId::CORE),
+            super::block_change::ChangeCause::Script,
+        )
+    }
+
+    pub fn set_block_in_world_by(
+        &mut self,
+        world_id: u16,
+        pos: IVec3,
+        block: BlockId,
+        meta: u8,
+        actor: super::block_change::BlockActor,
+        cause: super::block_change::ChangeCause,
+    ) -> bool {
         if !(0..CHUNK_SIZE_Y).contains(&pos.y) {
             return false;
         }
-        let env = {
-            let Some((storage, env)) = self.world_storage_mut(world_id) else {
-                return false;
-            };
-            storage.ensure_chunk_sync(env, pos.x >> 4, pos.z >> 4);
-            storage.set_block(env, pos, block);
-            if meta != 0 {
-                storage.set_fluid_meta(env, pos, meta);
-            }
-            env
+        let Some((storage, env)) = self.world_storage_mut(world_id) else {
+            return false;
         };
-        self.emit_block_change_to_world(world_id, env, pos, block, meta);
-        true
+        storage.ensure_chunk_sync(env, pos.x >> 4, pos.z >> 4);
+        let outcome = self.apply_block_change(
+            world_id,
+            crate::core::coords::WorldPos(pos),
+            block,
+            meta,
+            actor,
+            cause,
+        );
+        if world_id <= 1 && outcome.is_applied() {
+            self.emit_block_change_to_world(world_id, env, pos, block, meta);
+        }
+        !matches!(
+            outcome,
+            super::block_change::BlockChangeOutcome::Unloaded
+                | super::block_change::BlockChangeOutcome::Vetoed
+        )
     }
 
     pub fn fill_in_world(
@@ -516,6 +542,27 @@ impl ServerCore {
         b: IVec3,
         block: BlockId,
         max_volume: usize,
+    ) -> Result<usize, &'static str> {
+        self.fill_in_world_by(
+            world_id,
+            a,
+            b,
+            block,
+            max_volume,
+            super::block_change::BlockActor::Script(OwnerId::CORE),
+            super::block_change::ChangeCause::Script,
+        )
+    }
+
+    pub fn fill_in_world_by(
+        &mut self,
+        world_id: u16,
+        a: IVec3,
+        b: IVec3,
+        block: BlockId,
+        max_volume: usize,
+        actor: super::block_change::BlockActor,
+        cause: super::block_change::ChangeCause,
     ) -> Result<usize, &'static str> {
         let (x0, x1) = (a.x.min(b.x), a.x.max(b.x));
         let (y0, y1) = (
@@ -529,7 +576,10 @@ impl ServerCore {
         if vol > max_volume {
             return Err("Fill volume exceeds limit");
         }
-        let mut placed = Vec::with_capacity(vol.min(4096));
+        let tick = self.api.tick_counter;
+        let player_edit = matches!(actor, super::block_change::BlockActor::Player(_))
+            && cause.is_player_edit();
+        let mut deltas = Vec::with_capacity(vol.min(4096));
         let env = {
             let Some((storage, env)) = self.world_storage_mut(world_id) else {
                 return Err("Unknown world");
@@ -543,20 +593,55 @@ impl ServerCore {
                 for y in y0..=y1 {
                     for z in z0..=z1 {
                         let p = IVec3::new(x, y, z);
-                        storage.set_block(env, p, block);
-                        placed.push(p);
+                        if let Some((ob, om)) =
+                            storage.set_block_with_meta_tracked(env, p, block, 0, player_edit, tick)
+                        {
+                            deltas.push((p, ob, om));
+                        }
                     }
                 }
             }
             env
         };
-        let count = placed.len();
-        if count <= 512 {
-            for p in placed {
+        let count = deltas.len();
+        let actor_id = self.resolve_block_actor(actor);
+        for &(p, ob, om) in &deltas {
+            if ob != block || om != 0 {
+                self.block_changes.emit(super::block_change::BlockChange {
+                    world_id,
+                    dim: env,
+                    pos: crate::core::coords::WorldPos(p),
+                    old_block: ob,
+                    old_meta: om,
+                    new_block: block,
+                    new_meta: 0,
+                    actor,
+                    actor_id,
+                    cause,
+                    tick,
+                });
+            }
+        }
+        if count > 512 {
+            let op_id = self.block_changes.alloc_op_id();
+            self.block_changes
+                .emit_bulk(super::block_change::BulkBlockChange {
+                    op_id,
+                    world_id,
+                    dim: env,
+                    min: crate::core::coords::WorldPos::new(x0, y0, z0),
+                    max: crate::core::coords::WorldPos::new(x1, y1, z1),
+                    block_count: count as u64,
+                    actor,
+                    actor_id,
+                    cause,
+                    tick,
+                });
+            self.invalidate_world_chunks_for_players(world_id, env, x0..=x1, z0..=z1);
+        } else {
+            for (p, _, _) in deltas {
                 self.emit_block_change_to_world(world_id, env, p, block, 0);
             }
-        } else {
-            self.invalidate_world_chunks_for_players(world_id, env, x0..=x1, z0..=z1);
         }
         Ok(count)
     }
@@ -570,6 +655,29 @@ impl ServerCore {
         to: BlockId,
         max_volume: usize,
     ) -> Result<usize, &'static str> {
+        self.replace_in_world_by(
+            world_id,
+            a,
+            b,
+            from,
+            to,
+            max_volume,
+            super::block_change::BlockActor::Script(OwnerId::CORE),
+            super::block_change::ChangeCause::Script,
+        )
+    }
+
+    pub fn replace_in_world_by(
+        &mut self,
+        world_id: u16,
+        a: IVec3,
+        b: IVec3,
+        from: BlockId,
+        to: BlockId,
+        max_volume: usize,
+        actor: super::block_change::BlockActor,
+        cause: super::block_change::ChangeCause,
+    ) -> Result<usize, &'static str> {
         let (x0, x1) = (a.x.min(b.x), a.x.max(b.x));
         let (y0, y1) = (
             a.y.min(b.y).clamp(0, CHUNK_SIZE_Y - 1),
@@ -582,6 +690,9 @@ impl ServerCore {
         if vol > max_volume {
             return Err("Replace volume exceeds limit");
         }
+        let tick = self.api.tick_counter;
+        let player_edit = matches!(actor, super::block_change::BlockActor::Player(_))
+            && cause.is_player_edit();
         let mut changed = Vec::new();
         let env = {
             let Some((storage, env)) = self.world_storage_mut(world_id) else {
@@ -597,8 +708,11 @@ impl ServerCore {
                     for z in z0..=z1 {
                         let p = IVec3::new(x, y, z);
                         if storage.get_block(env, p) == from {
-                            storage.set_block(env, p, to);
-                            changed.push(p);
+                            if let Some((ob, om)) =
+                                storage.set_block_with_meta_tracked(env, p, to, 0, player_edit, tick)
+                            {
+                                changed.push((p, ob, om));
+                            }
                         }
                     }
                 }
@@ -606,12 +720,44 @@ impl ServerCore {
             env
         };
         let count = changed.len();
-        if count <= 512 {
-            for p in changed {
+        let actor_id = self.resolve_block_actor(actor);
+        for &(p, ob, om) in &changed {
+            if ob != to || om != 0 {
+                self.block_changes.emit(super::block_change::BlockChange {
+                    world_id,
+                    dim: env,
+                    pos: crate::core::coords::WorldPos(p),
+                    old_block: ob,
+                    old_meta: om,
+                    new_block: to,
+                    new_meta: 0,
+                    actor,
+                    actor_id,
+                    cause,
+                    tick,
+                });
+            }
+        }
+        if count > 512 {
+            let op_id = self.block_changes.alloc_op_id();
+            self.block_changes
+                .emit_bulk(super::block_change::BulkBlockChange {
+                    op_id,
+                    world_id,
+                    dim: env,
+                    min: crate::core::coords::WorldPos::new(x0, y0, z0),
+                    max: crate::core::coords::WorldPos::new(x1, y1, z1),
+                    block_count: count as u64,
+                    actor,
+                    actor_id,
+                    cause,
+                    tick,
+                });
+            self.invalidate_world_chunks_for_players(world_id, env, x0..=x1, z0..=z1);
+        } else {
+            for (p, _, _) in changed {
                 self.emit_block_change_to_world(world_id, env, p, to, 0);
             }
-        } else {
-            self.invalidate_world_chunks_for_players(world_id, env, x0..=x1, z0..=z1);
         }
         Ok(count)
     }
@@ -687,7 +833,31 @@ impl ServerCore {
         rotation: SchematicRotation,
         ignore_air: bool,
     ) -> Result<PasteResult, String> {
-        let mut small_changes = Vec::new();
+        self.paste_schematic_by(
+            world_id,
+            schem,
+            origin,
+            rotation,
+            ignore_air,
+            super::block_change::BlockActor::Script(OwnerId::CORE),
+            super::block_change::ChangeCause::Script,
+        )
+    }
+
+    pub fn paste_schematic_by(
+        &mut self,
+        world_id: u16,
+        schem: &Schematic,
+        origin: IVec3,
+        rotation: SchematicRotation,
+        ignore_air: bool,
+        actor: super::block_change::BlockActor,
+        cause: super::block_change::ChangeCause,
+    ) -> Result<PasteResult, String> {
+        let tick = self.api.tick_counter;
+        let player_edit = matches!(actor, super::block_change::BlockActor::Player(_))
+            && cause.is_player_edit();
+        let mut deltas = Vec::new();
         let (env, res) = {
             let (storage, env) = self
                 .world_storage_mut(world_id)
@@ -698,12 +868,10 @@ impl ServerCore {
                 if ensured.insert(ck) {
                     storage.ensure_chunk_sync(env, ck.0, ck.1);
                 }
-                storage.set_block(env, p, blk);
-                if meta != 0 {
-                    storage.set_fluid_meta(env, p, meta);
-                }
-                if small_changes.len() <= 513 {
-                    small_changes.push((p, blk, meta));
+                if let Some((ob, om)) =
+                    storage.set_block_with_meta_tracked(env, p, blk, meta, player_edit, tick)
+                {
+                    deltas.push((p, ob, om, blk, meta));
                 }
             });
             (env, res)
@@ -718,11 +886,43 @@ impl ServerCore {
             }
         }
 
-        if small_changes.len() <= 512 {
-            for (p, blk, meta) in small_changes {
+        let actor_id = self.resolve_block_actor(actor);
+        for &(p, ob, om, blk, meta) in &deltas {
+            if ob != blk || om != meta {
+                self.block_changes.emit(super::block_change::BlockChange {
+                    world_id,
+                    dim: env,
+                    pos: crate::core::coords::WorldPos(p),
+                    old_block: ob,
+                    old_meta: om,
+                    new_block: blk,
+                    new_meta: meta,
+                    actor,
+                    actor_id,
+                    cause,
+                    tick,
+                });
+            }
+        }
+        if deltas.len() <= 512 {
+            for (p, _, _, blk, meta) in deltas {
                 self.emit_block_change_to_world(world_id, env, p, blk, meta);
             }
         } else {
+            let op_id = self.block_changes.alloc_op_id();
+            self.block_changes
+                .emit_bulk(super::block_change::BulkBlockChange {
+                    op_id,
+                    world_id,
+                    dim: env,
+                    min: crate::core::coords::WorldPos(res.min),
+                    max: crate::core::coords::WorldPos(res.max),
+                    block_count: res.placed_blocks as u64,
+                    actor,
+                    actor_id,
+                    cause,
+                    tick,
+                });
             self.invalidate_world_chunks_for_players(
                 world_id,
                 env,
@@ -755,12 +955,14 @@ impl ServerCore {
             .get_snapshot(snapshot_id)
             .cloned()
             .ok_or_else(|| format!("Snapshot {snapshot_id} not found"))?;
-        self.paste_schematic(
+        self.paste_schematic_by(
             snap.world_id,
             &snap.schematic,
             snap.origin,
             SchematicRotation::Deg0,
             false,
+            super::block_change::BlockActor::Script(snap.owner),
+            super::block_change::ChangeCause::Rollback(u64::from(snapshot_id)),
         )
     }
 
@@ -901,6 +1103,7 @@ impl ServerCore {
         }
         let r_int = radius.ceil() as i32;
         let r_sq = radius * radius;
+        let tick = self.api.tick_counter;
         let mut destroyed = Vec::new();
         let env = {
             let Some((storage, env)) = self.world_storage_mut(world_id) else {
@@ -916,8 +1119,16 @@ impl ServerCore {
                             }
                             let b = storage.get_block(env, tp);
                             if b != BlockId::Air && !b.is_blast_resistant() {
-                                storage.set_block(env, tp, BlockId::Air);
-                                destroyed.push(tp);
+                                if let Some((ob, om)) = storage.set_block_with_meta_tracked(
+                                    env,
+                                    tp,
+                                    BlockId::Air,
+                                    0,
+                                    false,
+                                    tick,
+                                ) {
+                                    destroyed.push((tp, ob, om));
+                                }
                             }
                         }
                     }
@@ -925,8 +1136,23 @@ impl ServerCore {
             }
             env
         };
+        for &(p, ob, om) in &destroyed {
+            self.block_changes.emit(super::block_change::BlockChange {
+                world_id,
+                dim: env,
+                pos: crate::core::coords::WorldPos(p),
+                old_block: ob,
+                old_meta: om,
+                new_block: BlockId::Air,
+                new_meta: 0,
+                actor: super::block_change::BlockActor::Environment,
+                actor_id: super::block_change::ActorId::ENVIRONMENT,
+                cause: super::block_change::ChangeCause::Explosion,
+                tick,
+            });
+        }
         if destroyed.len() <= 512 {
-            for p in destroyed {
+            for (p, _, _) in destroyed {
                 self.emit_block_change_to_world(world_id, env, p, BlockId::Air, 0);
             }
         } else {

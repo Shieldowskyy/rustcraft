@@ -209,10 +209,11 @@ pub(super) fn handle_portal_ignite_request(
         }
     }
 
-    let modified = build_portal_in_world(&mut core.world, &dst);
-    for (mpos, mblk) in modified {
-        broadcast_dim_block_change(core, dst_dim, mpos, mblk);
-    }
+    build_portal_in_world(
+        core,
+        &dst,
+        super::block_change::BlockActor::Player(player_id),
+    );
 
     let id = core.next_portal_id.max(1);
     core.next_portal_id = id + 1;
@@ -273,8 +274,13 @@ pub(super) fn invalidate_portals_touching(core: &mut ServerCore, dim: DimensionI
             core.world
                 .ensure_chunk_sync(other_dim, opos.x >> 4, opos.z >> 4);
             if core.world.get_block(other_dim, opos) == BlockId::Obsidian {
-                core.world.set_block(other_dim, opos, BlockId::Air);
-                broadcast_dim_block_change(core, other_dim, opos, BlockId::Air);
+                let _ = core.apply_dim_block(
+                    other_dim,
+                    opos,
+                    BlockId::Air,
+                    super::block_change::BlockActor::Environment,
+                    super::block_change::ChangeCause::Portal,
+                );
             }
         }
         core.emit(ServerOutgoing::Broadcast(ServerPacket::PortalRemoved {
@@ -284,14 +290,6 @@ pub(super) fn invalidate_portals_touching(core: &mut ServerCore, dim: DimensionI
     core.portals_dirty = true;
 }
 
-pub(super) fn broadcast_dim_block_change(
-    core: &mut ServerCore,
-    dim: DimensionId,
-    pos: IVec3,
-    block: BlockId,
-) {
-    core.mark_block_dirty(dim, pos, block, 0);
-}
 
 fn ensure_dim_chunks_sync(
     world: &mut ServerWorld,

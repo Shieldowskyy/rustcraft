@@ -8,7 +8,6 @@ use crate::features::net::protocol::{ServerPacket, WORLD_EVENT_DOOR_TOGGLE};
 use crate::features::world::{DimensionId, CARDINAL_OFFSETS, CHUNK_SIZE_Y, CROP_MAX_STAGE};
 
 use super::core::{ServerCore, ServerOutgoing};
-use super::portals::broadcast_dim_block_change;
 use super::sim_fluids::schedule_fluid_and_neighbors;
 use super::simulation::prime_tnt;
 
@@ -109,9 +108,13 @@ pub(super) fn update_ruststone_network(
             None
         };
         if let Some(nb) = next {
-            if core.world.set_block(dim, w_pos, nb) {
-                broadcast_dim_block_change(core, dim, w_pos, nb);
-            }
+            let _ = core.apply_dim_block(
+                dim,
+                w_pos,
+                nb,
+                super::block_change::BlockActor::Environment,
+                super::block_change::ChangeCause::Ruststone,
+            );
         }
     }
     for l_pos in lamps {
@@ -125,9 +128,13 @@ pub(super) fn update_ruststone_network(
             None
         };
         if let Some(nb) = next {
-            if core.world.set_block(dim, l_pos, nb) {
-                broadcast_dim_block_change(core, dim, l_pos, nb);
-            }
+            let _ = core.apply_dim_block(
+                dim,
+                l_pos,
+                nb,
+                super::block_change::BlockActor::Environment,
+                super::block_change::ChangeCause::Ruststone,
+            );
         }
     }
     for d_pos in doors {
@@ -141,8 +148,13 @@ pub(super) fn update_ruststone_network(
             None
         };
         if let Some(nb) = next {
-            if core.world.set_block(dim, d_pos, nb) {
-                broadcast_dim_block_change(core, dim, d_pos, nb);
+            if core.apply_dim_block(
+                dim,
+                d_pos,
+                nb,
+                super::block_change::BlockActor::Environment,
+                super::block_change::ChangeCause::Ruststone,
+            ) {
                 core.emit(ServerOutgoing::Broadcast(ServerPacket::WorldEvent {
                     event_kind: WORLD_EVENT_DOOR_TOGGLE,
                     dimension: dim.to_u8(),
@@ -167,12 +179,22 @@ pub(super) fn tick_materials_and_farming(core: &mut ServerCore) {
                 && below.y >= 0
                 && core.world.get_block(dim, below) == BlockId::Air
             {
-                if core.world.set_block(dim, from, BlockId::Air) {
-                    broadcast_dim_block_change(core, dim, from, BlockId::Air);
+                if core.apply_dim_block(
+                    dim,
+                    from,
+                    BlockId::Air,
+                    super::block_change::BlockActor::Environment,
+                    super::block_change::ChangeCause::Gravity,
+                ) {
                     schedule_fluid_and_neighbors(core, dim, from);
                 }
-                if core.world.set_block(dim, below, blk) {
-                    broadcast_dim_block_change(core, dim, below, blk);
+                if core.apply_dim_block(
+                    dim,
+                    below,
+                    blk,
+                    super::block_change::BlockActor::Environment,
+                    super::block_change::ChangeCause::Gravity,
+                ) {
                     schedule_fluid_and_neighbors(core, dim, below);
                 }
                 core.sim.active_sand.remove(&(dim, from));
@@ -311,9 +333,13 @@ pub(super) fn tick_farming_block(
                 None
             };
             if let Some(next) = next {
-                if core.world.set_block(dim, pos, next) {
-                    broadcast_dim_block_change(core, dim, pos, next);
-                }
+                let _ = core.apply_dim_block(
+                    dim,
+                    pos,
+                    next,
+                    super::block_change::BlockActor::Environment,
+                    super::block_change::ChangeCause::Growth,
+                );
             }
         }
         crop @ (BlockId::WheatCrop | BlockId::CarrotCrop | BlockId::PotatoCrop) => {
@@ -324,8 +350,13 @@ pub(super) fn tick_farming_block(
             };
             if !matches!(below, BlockId::Farmland | BlockId::FarmlandWet) {
                 let stage = core.world.get_crop_stage(dim, pos);
-                if core.world.set_block(dim, pos, BlockId::Air) {
-                    broadcast_dim_block_change(core, dim, pos, BlockId::Air);
+                if core.apply_dim_block(
+                    dim,
+                    pos,
+                    BlockId::Air,
+                    super::block_change::BlockActor::Environment,
+                    super::block_change::ChangeCause::Growth,
+                ) {
                     super::block_drops::spawn_block_drops_at(core, dim, pos, crop, stage, None);
                 }
                 return;
@@ -336,10 +367,15 @@ pub(super) fn tick_farming_block(
             }
             let modulus = if below == BlockId::FarmlandWet { 2 } else { 4 };
             if random() % modulus == 0 {
-                let next_stage = stage + 1;
-                if core.world.set_crop_stage(dim, pos, next_stage) {
-                    core.mark_block_dirty(dim, pos, crop, next_stage);
-                }
+                let next_stage = (stage + 1).min(CROP_MAX_STAGE);
+                let _ = core.apply_dim_block_meta(
+                    dim,
+                    pos,
+                    crop,
+                    next_stage,
+                    super::block_change::BlockActor::Environment,
+                    super::block_change::ChangeCause::Growth,
+                );
             }
         }
         sapling @ (BlockId::Sapling
@@ -355,8 +391,13 @@ pub(super) fn tick_farming_block(
                 below,
                 BlockId::Grass | BlockId::Dirt | BlockId::Farmland | BlockId::FarmlandWet
             ) {
-                if core.world.set_block(dim, pos, BlockId::Air) {
-                    broadcast_dim_block_change(core, dim, pos, BlockId::Air);
+                if core.apply_dim_block(
+                    dim,
+                    pos,
+                    BlockId::Air,
+                    super::block_change::BlockActor::Environment,
+                    super::block_change::ChangeCause::Growth,
+                ) {
                     super::block_drops::spawn_block_drops_at(
                         core,
                         dim,
@@ -434,11 +475,16 @@ pub(super) fn grow_sapling_tree(core: &mut ServerCore, dim: DimensionId, pos: IV
     }
     for dy in 0..trunk_height {
         let trunk = pos + IVec3::new(0, dy, 0);
-        if !core.world.set_block(dim, trunk, log_blk) {
+        if !core.apply_dim_block(
+            dim,
+            trunk,
+            log_blk,
+            super::block_change::BlockActor::Environment,
+            super::block_change::ChangeCause::Growth,
+        ) {
             crate::log_warn!("WORLD", "Could not grow sapling tree at {:?}", pos);
             return false;
         }
-        broadcast_dim_block_change(core, dim, trunk, log_blk);
     }
     if conical {
         for dy in 0..=4 {
@@ -454,10 +500,14 @@ pub(super) fn grow_sapling_tree(core: &mut ServerCore, dim: DimensionId, pos: IV
                         continue;
                     }
                     let leaf = IVec3::new(pos.x + dx, y, pos.z + dz);
-                    if core.world.get_block(dim, leaf) == BlockId::Air
-                        && core.world.set_block(dim, leaf, leaf_blk)
-                    {
-                        broadcast_dim_block_change(core, dim, leaf, leaf_blk);
+                    if core.world.get_block(dim, leaf) == BlockId::Air {
+                        let _ = core.apply_dim_block(
+                            dim,
+                            leaf,
+                            leaf_blk,
+                            super::block_change::BlockActor::Environment,
+                            super::block_change::ChangeCause::Growth,
+                        );
                     }
                 }
             }
@@ -470,10 +520,14 @@ pub(super) fn grow_sapling_tree(core: &mut ServerCore, dim: DimensionId, pos: IV
                         continue;
                     }
                     let leaf = IVec3::new(pos.x + dx, pos.y + trunk_height - 1 + dy, pos.z + dz);
-                    if core.world.get_block(dim, leaf) == BlockId::Air
-                        && core.world.set_block(dim, leaf, leaf_blk)
-                    {
-                        broadcast_dim_block_change(core, dim, leaf, leaf_blk);
+                    if core.world.get_block(dim, leaf) == BlockId::Air {
+                        let _ = core.apply_dim_block(
+                            dim,
+                            leaf,
+                            leaf_blk,
+                            super::block_change::BlockActor::Environment,
+                            super::block_change::ChangeCause::Growth,
+                        );
                     }
                 }
             }

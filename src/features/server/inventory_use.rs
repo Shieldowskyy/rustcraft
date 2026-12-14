@@ -7,9 +7,9 @@ use crate::features::blocks::{
 use crate::features::net::protocol::ServerPacket;
 use crate::features::world::{DimensionId, CARDINAL_OFFSETS, CHUNK_SIZE_Y};
 
+use super::block_change::{BlockActor, ChangeCause};
 use super::core::{ServerCore, ServerOutgoing};
 use super::inventory_auth::{consume_prefer_selected, damage_held_tool, emit_inventory_sync};
-use super::portals::broadcast_dim_block_change;
 use super::sim_interact::on_block_changed;
 
 pub(super) fn revert_client_block(
@@ -306,23 +306,22 @@ pub(super) fn cascade_broken_blocks(
     prev_block: BlockId,
     prev_meta: u8,
 ) {
+    let actor = BlockActor::Player(player_id);
     let is_survival = core.players.get(&player_id).is_some_and(|p| p.gamemode == 0);
     match prev_block {
         BlockId::Door | BlockId::DoorOpen => {
             for dy in [1, -1] {
                 let nb = pos + IVec3::new(0, dy, 0);
                 if matches!(core.world.get_block(dim, nb), BlockId::Door | BlockId::DoorOpen)
-                    && core.world.set_block(dim, nb, BlockId::Air)
+                    && core.apply_dim_block(dim, nb, BlockId::Air, actor, ChangeCause::Cascade)
                 {
-                    broadcast_dim_block_change(core, dim, nb, BlockId::Air);
                     on_block_changed(core, dim, nb, prev_block, BlockId::Air);
                 }
             }
         }
         BlockId::Bed => {
             if let Some(mate) = find_bed_mate(core, dim, pos, prev_meta) {
-                if core.world.set_block(dim, mate, BlockId::Air) {
-                    broadcast_dim_block_change(core, dim, mate, BlockId::Air);
+                if core.apply_dim_block(dim, mate, BlockId::Air, actor, ChangeCause::Cascade) {
                     on_block_changed(core, dim, mate, BlockId::Bed, BlockId::Air);
                 }
             }
@@ -335,15 +334,12 @@ pub(super) fn cascade_broken_blocks(
                     break;
                 }
                 let rep = if cy <= 20 { BlockId::Water } else { BlockId::Air };
-                if core.world.set_block(dim, kp, rep) {
-                    broadcast_dim_block_change(core, dim, kp, rep);
-                    if is_survival {
-                        let dpos = Vec3::new(kp.x as f32 + 0.5, kp.y as f32 + 0.5, kp.z as f32 + 0.5);
-                        let rx = ((cy as f32) * 13.0).sin() * 1.2;
-                        let rz = ((cy as f32) * 17.0).cos() * 1.2;
-                        core.entities
-                            .spawn_item(dim, dpos, Vec3::new(rx, 2.8, rz), BlockId::Kelp, 1);
-                    }
+                if core.apply_dim_block(dim, kp, rep, actor, ChangeCause::Cascade) && is_survival {
+                    let dpos = Vec3::new(kp.x as f32 + 0.5, kp.y as f32 + 0.5, kp.z as f32 + 0.5);
+                    let rx = ((cy as f32) * 13.0).sin() * 1.2;
+                    let rz = ((cy as f32) * 17.0).cos() * 1.2;
+                    core.entities
+                        .spawn_item(dim, dpos, Vec3::new(rx, 2.8, rz), BlockId::Kelp, 1);
                 }
                 cy += 1;
             }
@@ -357,13 +353,12 @@ pub(super) fn cascade_broken_blocks(
                 let pop_sapling = above_blk.is_sapling();
                 if pop_crop || pop_sapling {
                     let above_meta = core.world.get_fluid_meta(dim, above);
-                    if core.world.set_block(dim, above, BlockId::Air) {
-                        broadcast_dim_block_change(core, dim, above, BlockId::Air);
-                        if is_survival {
-                            super::block_drops::spawn_block_drops_at(
-                                core, dim, above, above_blk, above_meta, None,
-                            );
-                        }
+                    if core.apply_dim_block(dim, above, BlockId::Air, actor, ChangeCause::Cascade)
+                        && is_survival
+                    {
+                        super::block_drops::spawn_block_drops_at(
+                            core, dim, above, above_blk, above_meta, None,
+                        );
                     }
                 }
             }

@@ -20,7 +20,6 @@ use super::core::{ServerCore, ServerOutgoing};
 use super::entities::{emit_world_event, ServerWorldView};
 use super::entities_audio::{collect_mob_sound_events, emit_mob_sound_events};
 use super::entities_arrows::{tick_arrows, ServerArrow};
-use super::portals::broadcast_dim_block_change;
 use super::simulation::explode;
 use super::world_store::ServerWorld;
 
@@ -680,8 +679,18 @@ fn tick_mobs_in_dim(core: &mut ServerCore, dim: DimensionId, dt: f32) {
 
     for (bpos, bid) in block_changes {
         let prev_block = core.world.get_block(dim, bpos);
-        if core.world.set_block(dim, bpos, bid) {
-            broadcast_dim_block_change(core, dim, bpos, bid);
+        let cause = if bid == BlockId::Air {
+            super::block_change::ChangeCause::Break
+        } else {
+            super::block_change::ChangeCause::Place
+        };
+        if core.apply_dim_block(
+            dim,
+            bpos,
+            bid,
+            super::block_change::BlockActor::Mob,
+            cause,
+        ) {
             super::sim_interact::on_block_changed(core, dim, bpos, prev_block, bid);
         }
     }

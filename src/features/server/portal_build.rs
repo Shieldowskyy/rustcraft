@@ -151,9 +151,10 @@ pub(super) fn find_safe_portal_y(
 }
 
 pub(super) fn build_portal_in_world(
-    world: &mut ServerWorld,
+    core: &mut super::core::ServerCore,
     frame: &PortalFrame,
-) -> Vec<(IVec3, BlockId)> {
+    actor: super::block_change::BlockActor,
+) {
     let (step_h, step_d) = match frame.axis {
         PortalAxis::X => (IVec3::new(1, 0, 0), IVec3::new(0, 0, 1)),
         PortalAxis::Z => (IVec3::new(0, 0, 1), IVec3::new(1, 0, 0)),
@@ -166,23 +167,34 @@ pub(super) fn build_portal_in_world(
         BlockId::Obsidian
     };
 
-    let mut modified = Vec::new();
     for d in -2..=2 {
         for h in -1..=frame.width {
             let floor_pos = frame.origin + scale_iv(step_h, h) + scale_iv(step_d, d) - step_v;
-            let _ = world.ensure_chunk_sync(dim, floor_pos.x >> 4, floor_pos.z >> 4);
-            if !world.get_block(dim, floor_pos).is_solid() {
-                world.set_block(dim, floor_pos, pad_block);
-                modified.push((floor_pos, pad_block));
+            let _ = core
+                .world
+                .ensure_chunk_sync(dim, floor_pos.x >> 4, floor_pos.z >> 4);
+            if !core.world.get_block(dim, floor_pos).is_solid() {
+                let _ = core.apply_dim_block(
+                    dim,
+                    floor_pos,
+                    pad_block,
+                    actor,
+                    super::block_change::ChangeCause::Portal,
+                );
             }
             for dy in 0..=frame.height {
                 let pos =
                     frame.origin + scale_iv(step_h, h) + scale_iv(step_d, d) + scale_iv(step_v, dy);
                 if (pos.y as u32) < CHUNK_SIZE_Y as u32 {
-                    let _ = world.ensure_chunk_sync(dim, pos.x >> 4, pos.z >> 4);
-                    if world.get_block(dim, pos) != BlockId::Air {
-                        world.set_block(dim, pos, BlockId::Air);
-                        modified.push((pos, BlockId::Air));
+                    let _ = core.world.ensure_chunk_sync(dim, pos.x >> 4, pos.z >> 4);
+                    if core.world.get_block(dim, pos) != BlockId::Air {
+                        let _ = core.apply_dim_block(
+                            dim,
+                            pos,
+                            BlockId::Air,
+                            actor,
+                            super::block_change::ChangeCause::Portal,
+                        );
                     }
                 }
             }
@@ -190,9 +202,13 @@ pub(super) fn build_portal_in_world(
     }
 
     for pos in frame.perimeter_positions() {
-        let _ = world.ensure_chunk_sync(dim, pos.x >> 4, pos.z >> 4);
-        world.set_block(dim, pos, BlockId::Obsidian);
-        modified.push((pos, BlockId::Obsidian));
+        let _ = core.world.ensure_chunk_sync(dim, pos.x >> 4, pos.z >> 4);
+        let _ = core.apply_dim_block(
+            dim,
+            pos,
+            BlockId::Obsidian,
+            actor,
+            super::block_change::ChangeCause::Portal,
+        );
     }
-    modified
 }

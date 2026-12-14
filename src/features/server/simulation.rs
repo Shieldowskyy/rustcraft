@@ -13,7 +13,6 @@ use crate::features::world::{
 };
 
 use super::core::{ServerCore, ServerOutgoing};
-use super::portals::broadcast_dim_block_change;
 use super::sim_blocks::{tick_materials_and_farming, update_ruststone_network};
 use super::sim_fluids::tick_scheduled_fluids;
 use super::sim_pressure_plates::tick_pressure_plates;
@@ -309,8 +308,15 @@ fn tick_weather(core: &mut ServerCore, dt: f32) {
 }
 
 pub(super) fn prime_tnt(core: &mut ServerCore, dim: DimensionId, pos: IVec3) {
-    if core.world.get_block(dim, pos) == BlockId::Tnt && core.world.set_block(dim, pos, BlockId::Air) {
-        broadcast_dim_block_change(core, dim, pos, BlockId::Air);
+    if core.world.get_block(dim, pos) == BlockId::Tnt
+        && core.apply_dim_block(
+            dim,
+            pos,
+            BlockId::Air,
+            super::block_change::BlockActor::Environment,
+            super::block_change::ChangeCause::Explosion,
+        )
+    {
         core.sim.primed_tnts.push((
             dim,
             PrimedTnt {
@@ -343,8 +349,13 @@ pub(super) fn explode(core: &mut ServerCore, dim: DimensionId, center: IVec3, ra
                     if b != BlockId::Air && !b.is_blast_resistant() {
                         if b == BlockId::Tnt {
                             tnts_to_prime.push(target_pos);
-                        } else if core.world.set_block(dim, target_pos, BlockId::Air) {
-                            broadcast_dim_block_change(core, dim, target_pos, BlockId::Air);
+                        } else if core.apply_dim_block(
+                            dim,
+                            target_pos,
+                            BlockId::Air,
+                            super::block_change::BlockActor::Environment,
+                            super::block_change::ChangeCause::Explosion,
+                        ) {
                             if b == BlockId::Obsidian {
                                 super::portals::invalidate_portals_touching(core, dim, target_pos);
                             }
@@ -476,10 +487,14 @@ fn tick_furnaces(core: &mut ServerCore, dt: f32) {
     }
     for (dim, pos, lit) in changed {
         let new_blk = if lit { BlockId::FurnaceLit } else { BlockId::Furnace };
-        if matches!(core.world.get_block(dim, pos), BlockId::Furnace | BlockId::FurnaceLit)
-            && core.world.set_block(dim, pos, new_blk)
-        {
-            broadcast_dim_block_change(core, dim, pos, new_blk);
+        if matches!(core.world.get_block(dim, pos), BlockId::Furnace | BlockId::FurnaceLit) {
+            let _ = core.apply_dim_block(
+                dim,
+                pos,
+                new_blk,
+                super::block_change::BlockActor::Environment,
+                super::block_change::ChangeCause::Ruststone,
+            );
         }
         core.sim.bump_container_rev(dim, pos);
         core.mark_container_dirty(dim, pos);
@@ -504,9 +519,14 @@ fn tick_buttons(core: &mut ServerCore, dt: f32) {
     for (dim, pos) in expired {
         core.sim.button_timers.remove(&(dim, pos));
         if core.world.get_block(dim, pos) == BlockId::ButtonPressed
-            && core.world.set_block(dim, pos, BlockId::Button)
+            && core.apply_dim_block(
+                dim,
+                pos,
+                BlockId::Button,
+                super::block_change::BlockActor::Environment,
+                super::block_change::ChangeCause::Ruststone,
+            )
         {
-            broadcast_dim_block_change(core, dim, pos, BlockId::Button);
             core.emit(ServerOutgoing::Broadcast(ServerPacket::WorldEvent {
                 event_kind: WORLD_EVENT_CLICK,
                 dimension: dim.to_u8(),

@@ -179,7 +179,16 @@ pub(super) fn handle_world_f4(
             let to = parse_block_value(to_arg)
                 .ok_or_else(|| LuaError::InvalidApi("world:replace unknown target block".to_string()))?;
             let count = core
-                .replace_in_world(wid, a, b, from, to, MAX_REPLACE_VOLUME)
+                .replace_in_world_by(
+                    wid,
+                    a,
+                    b,
+                    from,
+                    to,
+                    MAX_REPLACE_VOLUME,
+                    crate::features::server::BlockActor::Script(plugin.owner),
+                    crate::features::server::ChangeCause::Script,
+                )
                 .map_err(|e| LuaError::Runtime(e.to_string()))?;
             Ok(HostAction::Return(vec![LuaValue::Int(count as i64)]))
         }
@@ -266,7 +275,15 @@ pub(super) fn handle_world_f4(
                 .get_or_load_schematic(&name)
                 .map_err(LuaError::Runtime)?;
             let res = core
-                .paste_schematic(wid, &schem, origin, rot, ignore_air)
+                .paste_schematic_by(
+                    wid,
+                    &schem,
+                    origin,
+                    rot,
+                    ignore_air,
+                    crate::features::server::BlockActor::Script(plugin.owner),
+                    crate::features::server::ChangeCause::Script,
+                )
                 .map_err(LuaError::Runtime)?;
             let out = plugin.vm.new_table()?;
             plugin

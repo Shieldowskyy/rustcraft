@@ -334,6 +334,7 @@ pub struct ServerCore {
     pub(super) tpa_requests: Vec<super::commands_tpa::TpaRequest>,
     pub skin_cache: HashMap<[u8; 32], super::skins::CachedServerSkin>,
     pub api: super::api::ServerApiState,
+    pub block_changes: super::block_change::BlockChangeBus,
     pub scripts: Option<Box<crate::features::scripting::ScriptHost>>,
     pub(super) api_call_depth: u8,
     auto_save_accum: f32,
@@ -411,6 +412,7 @@ impl ServerCore {
             tpa_requests: Vec::new(),
             skin_cache: HashMap::new(),
             api: super::api::ServerApiState::new(),
+            block_changes: super::block_change::BlockChangeBus::new(),
             scripts: Some(Box::new(crate::features::scripting::ScriptHost::new(
                 script_data_dir,
             ))),

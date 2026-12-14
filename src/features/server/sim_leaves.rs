@@ -8,7 +8,6 @@ use crate::features::blocks::BlockId;
 use crate::features::world::DimensionId;
 
 use super::core::ServerCore;
-use super::portals::broadcast_dim_block_change;
 
 pub(super) fn tick_leaf_decay(core: &mut ServerCore, dim: DimensionId, center: IVec3) {
     let mut visited = HashSet::new();
@@ -67,8 +66,15 @@ pub(super) fn tick_leaf_decay(core: &mut ServerCore, dim: DimensionId, center: I
     decay.sort_unstable_by_key(|pos| (pos.y, pos.z, pos.x));
     for pos in decay {
         let leaf_block = core.world.get_block(dim, pos);
-        if leaf_block.is_leaves() && core.world.set_block(dim, pos, BlockId::Air) {
-            broadcast_dim_block_change(core, dim, pos, BlockId::Air);
+        if leaf_block.is_leaves()
+            && core.apply_dim_block(
+                dim,
+                pos,
+                BlockId::Air,
+                super::block_change::BlockActor::Environment,
+                super::block_change::ChangeCause::Decay,
+            )
+        {
             super::block_drops::spawn_block_drops_at(core, dim, pos, leaf_block, 0, None);
         }
     }

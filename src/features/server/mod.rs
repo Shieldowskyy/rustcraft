@@ -3,6 +3,9 @@
 
 pub mod api;
 mod bans;
+mod block_change;
+#[cfg(test)]
+mod block_change_tests;
 mod block_drops;
 mod chunk_stream;
 mod command_help;
@@ -79,6 +82,10 @@ pub use api::{
     MAX_SCRIPT_DEPTH,
 };
 pub use bans::{ensure_default_player_list_files, BanStore};
+pub use block_change::{
+    ActorId, BlockActor, BlockChange, BlockChangeBus, BlockChangeOutcome, BulkBlockChange,
+    ChangeCause,
+};
 pub use command_help::{
     all_command_names_for_completion, format_command_help, format_help_summary,
 };

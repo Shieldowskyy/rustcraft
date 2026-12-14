@@ -95,19 +95,31 @@ fn step_fluid_cell(core: &mut ServerCore, dim: DimensionId, pos: IVec3) {
     if cur_level < 8 || cur_falling {
         let (target_level, target_falling) = recompute_flowing(core, dim, pos, block, decay_step);
         if target_level == 0 {
-            if core.world.set_block(dim, pos, BlockId::Air) {
-                core.mark_block_dirty(dim, pos, BlockId::Air, 0);
+            if core.apply_dim_block(
+                dim,
+                pos,
+                BlockId::Air,
+                super::block_change::BlockActor::Environment,
+                super::block_change::ChangeCause::Fluid,
+            ) {
                 schedule_fluid_and_neighbors(core, dim, pos);
             }
             return;
         }
         if (target_level, target_falling) != (cur_level, cur_falling) {
             let new_meta = Chunk::pack_fluid_meta(target_level, target_falling);
-            core.world.set_fluid_meta(dim, pos, new_meta);
-            core.mark_block_dirty(dim, pos, block, new_meta);
-            schedule_fluid_and_neighbors(core, dim, pos);
-            cur_level = target_level;
-            cur_falling = target_falling;
+            if core.apply_dim_block_meta(
+                dim,
+                pos,
+                block,
+                new_meta,
+                super::block_change::BlockActor::Environment,
+                super::block_change::ChangeCause::Fluid,
+            ) {
+                schedule_fluid_and_neighbors(core, dim, pos);
+                cur_level = target_level;
+                cur_falling = target_falling;
+            }
         }
     }
 
@@ -181,33 +193,56 @@ fn try_flow_down(core: &mut ServerCore, dim: DimensionId, pos: IVec3, block: Blo
         } else {
             BlockId::Cobblestone
         };
-        if core.world.set_block(dim, below_pos, res) {
-            core.mark_block_dirty(dim, below_pos, res, 0);
+        if core.apply_dim_block(
+            dim,
+            below_pos,
+            res,
+            super::block_change::BlockActor::Environment,
+            super::block_change::ChangeCause::Fluid,
+        ) {
             schedule_fluid_and_neighbors(core, dim, below_pos);
         }
         return true;
     }
     if block == BlockId::Lava && below == BlockId::Water {
-        if core.world.set_block(dim, below_pos, BlockId::Stone) {
-            core.mark_block_dirty(dim, below_pos, BlockId::Stone, 0);
+        if core.apply_dim_block(
+            dim,
+            below_pos,
+            BlockId::Stone,
+            super::block_change::BlockActor::Environment,
+            super::block_change::ChangeCause::Fluid,
+        ) {
             schedule_fluid_and_neighbors(core, dim, below_pos);
         }
         return true;
     }
     let falling_meta = Chunk::pack_fluid_meta(8, true);
     if below == BlockId::Air {
-        if core.world.set_block(dim, below_pos, block) {
-            core.world.set_fluid_meta(dim, below_pos, falling_meta);
-            core.mark_block_dirty(dim, below_pos, block, falling_meta);
+        if core.apply_dim_block_meta(
+            dim,
+            below_pos,
+            block,
+            falling_meta,
+            super::block_change::BlockActor::Environment,
+            super::block_change::ChangeCause::Fluid,
+        ) {
             schedule_fluid_and_neighbors(core, dim, below_pos);
         }
         return false;
     }
     if below == block {
         let below_meta = core.world.get_fluid_meta(dim, below_pos);
-        if below_meta != 0 && below_meta != falling_meta {
-            core.world.set_fluid_meta(dim, below_pos, falling_meta);
-            core.mark_block_dirty(dim, below_pos, block, falling_meta);
+        if below_meta != 0
+            && below_meta != falling_meta
+            && core.apply_dim_block_meta(
+                dim,
+                below_pos,
+                block,
+                falling_meta,
+                super::block_change::BlockActor::Environment,
+                super::block_change::ChangeCause::Fluid,
+            )
+        {
             schedule_fluid_and_neighbors(core, dim, below_pos);
         }
         return false;
@@ -236,27 +271,50 @@ fn flow_horizontal(
             } else {
                 BlockId::Cobblestone
             };
-            if core.world.set_block(dim, npos, res) {
-                core.mark_block_dirty(dim, npos, res, 0);
+            if core.apply_dim_block(
+                dim,
+                npos,
+                res,
+                super::block_change::BlockActor::Environment,
+                super::block_change::ChangeCause::Fluid,
+            ) {
                 schedule_fluid_and_neighbors(core, dim, npos);
             }
         } else if block == BlockId::Lava && nb == BlockId::Water {
-            if core.world.set_block(dim, npos, BlockId::Cobblestone) {
-                core.mark_block_dirty(dim, npos, BlockId::Cobblestone, 0);
+            if core.apply_dim_block(
+                dim,
+                npos,
+                BlockId::Cobblestone,
+                super::block_change::BlockActor::Environment,
+                super::block_change::ChangeCause::Fluid,
+            ) {
                 schedule_fluid_and_neighbors(core, dim, npos);
             }
         } else if nb == BlockId::Air {
-            if core.world.set_block(dim, npos, block) {
-                core.world.set_fluid_meta(dim, npos, next_meta);
-                core.mark_block_dirty(dim, npos, block, next_meta);
+            if core.apply_dim_block_meta(
+                dim,
+                npos,
+                block,
+                next_meta,
+                super::block_change::BlockActor::Environment,
+                super::block_change::ChangeCause::Fluid,
+            ) {
                 schedule_fluid_and_neighbors(core, dim, npos);
             }
         } else if nb == block {
             let (nb_lvl, nb_falling) =
                 Chunk::unpack_fluid_meta(core.world.get_fluid_meta(dim, npos));
-            if !nb_falling && nb_lvl < next_level {
-                core.world.set_fluid_meta(dim, npos, next_meta);
-                core.mark_block_dirty(dim, npos, block, next_meta);
+            if !nb_falling
+                && nb_lvl < next_level
+                && core.apply_dim_block_meta(
+                    dim,
+                    npos,
+                    block,
+                    next_meta,
+                    super::block_change::BlockActor::Environment,
+                    super::block_change::ChangeCause::Fluid,
+                )
+            {
                 schedule_fluid_and_neighbors(core, dim, npos);
             }
         }

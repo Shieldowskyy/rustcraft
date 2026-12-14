@@ -15,7 +15,6 @@ use super::core::{ServerCore, ServerOutgoing};
 use super::inventory_auth::{
     consume_prefer_selected, damage_held_tool, emit_inventory_sync, stack_to_net,
 };
-use super::portals::broadcast_dim_block_change;
 use super::sim_blocks::{grow_sapling_tree, update_ruststone_network};
 use super::sim_fluids::schedule_fluid_and_neighbors;
 use super::simulation::prime_tnt;
@@ -338,6 +337,7 @@ pub(super) fn handle_interact_block(
         .get(&player_id)
         .map(|p| (p.gamemode, p.held_block()))
         .unwrap_or((initial_gm, initial_held));
+    let actor = super::block_change::BlockActor::Player(player_id);
     match core.world.get_block(dim, pos) {
         b @ (BlockId::Door | BlockId::DoorOpen) => {
             let new_blk = if b == BlockId::Door {
@@ -345,15 +345,23 @@ pub(super) fn handle_interact_block(
             } else {
                 BlockId::Door
             };
-            if core.world.set_block(dim, pos, new_blk) {
-                broadcast_dim_block_change(core, dim, pos, new_blk);
-            }
+            let _ = core.apply_dim_block(
+                dim,
+                pos,
+                new_blk,
+                actor,
+                super::block_change::ChangeCause::Interact,
+            );
             for other_y in [y + 1, y - 1] {
                 let opos = IVec3::new(x, other_y, z);
-                if matches!(core.world.get_block(dim, opos), BlockId::Door | BlockId::DoorOpen)
-                    && core.world.set_block(dim, opos, new_blk)
-                {
-                    broadcast_dim_block_change(core, dim, opos, new_blk);
+                if matches!(core.world.get_block(dim, opos), BlockId::Door | BlockId::DoorOpen) {
+                    let _ = core.apply_dim_block(
+                        dim,
+                        opos,
+                        new_blk,
+                        actor,
+                        super::block_change::ChangeCause::Interact,
+                    );
                 }
             }
             core.emit(ServerOutgoing::Broadcast(ServerPacket::WorldEvent {
@@ -371,8 +379,13 @@ pub(super) fn handle_interact_block(
             } else {
                 BlockId::Lever
             };
-            if core.world.set_block(dim, pos, new_blk) {
-                broadcast_dim_block_change(core, dim, pos, new_blk);
+            if core.apply_dim_block(
+                dim,
+                pos,
+                new_blk,
+                actor,
+                super::block_change::ChangeCause::Interact,
+            ) {
                 core.emit(ServerOutgoing::Broadcast(ServerPacket::WorldEvent {
                     event_kind: WORLD_EVENT_CLICK,
                     dimension,
@@ -385,8 +398,13 @@ pub(super) fn handle_interact_block(
             }
         }
         BlockId::Button => {
-            if core.world.set_block(dim, pos, BlockId::ButtonPressed) {
-                broadcast_dim_block_change(core, dim, pos, BlockId::ButtonPressed);
+            if core.apply_dim_block(
+                dim,
+                pos,
+                BlockId::ButtonPressed,
+                actor,
+                super::block_change::ChangeCause::Interact,
+            ) {
                 core.sim.button_timers.insert((dim, pos), 1.0);
                 core.emit(ServerOutgoing::Broadcast(ServerPacket::WorldEvent {
                     event_kind: WORLD_EVENT_CLICK,

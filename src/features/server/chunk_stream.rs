@@ -361,14 +361,24 @@ pub(super) fn handle_block_change(
 
     let is_break = matches!(new_block, BlockId::Air | BlockId::Water)
         && !matches!(prev_block, BlockId::Air | BlockId::Water | BlockId::Lava);
-    let region_flags = core.api.regions.effective_flags_at_block(dim, pos);
-    if is_break && region_flags.break_blocks == Some(false) {
+    let cause = if is_break {
+        super::block_change::ChangeCause::Break
+    } else {
+        super::block_change::ChangeCause::Place
+    };
+    let actor = super::block_change::BlockActor::Player(player_id);
+    if !core.check_block_change_veto(
+        player_world_id,
+        dim,
+        crate::core::coords::WorldPos(pos),
+        actor,
+        cause,
+    ) {
         super::inventory_use::revert_client_block(core, player_id, dim, pos, prev_block);
-        super::inventory_use::clear_player_mining_progress(core, player_id);
-        return Err("Breaking blocks is disabled in this region");
-    }
-    if !is_break && region_flags.build == Some(false) {
-        super::inventory_use::revert_client_block(core, player_id, dim, pos, prev_block);
+        if is_break {
+            super::inventory_use::clear_player_mining_progress(core, player_id);
+            return Err("Breaking blocks is disabled in this region");
+        }
         return Err("Building is disabled in this region");
     }
 
@@ -430,18 +440,9 @@ pub(super) fn handle_block_change(
         }
     }
 
-    let set_ok = core
-        .world_storage_mut(player_world_id)
-        .is_some_and(|(w, wdim)| w.set_block(wdim, pos, new_block));
-    if !set_ok {
-        return Err("Target chunk not loaded on server");
-    }
     let mut new_meta = 0u8;
     if new_block.is_stairs() {
         new_meta = crate::features::blocks::stair_facing_from_yaw(player_yaw);
-        if let Some((w, wdim)) = core.world_storage_mut(player_world_id) {
-            let _ = w.set_fluid_meta(wdim, pos, new_meta);
-        }
     } else if new_block == BlockId::Bed && player_world_id <= 1 {
         let yaw_facing = crate::features::blocks::stair_facing_from_yaw(player_yaw);
         let (dx, dz) = crate::features::blocks::bed_facing_offset(yaw_facing);
@@ -453,28 +454,36 @@ pub(super) fn handle_block_change(
         ) {
             let pair_facing = crate::features::blocks::bed_facing_from_offset(-ox, -oz);
             let foot_meta = crate::features::blocks::bed_meta(pair_facing, false);
-            if core.world.get_fluid_meta(dim, nb) != foot_meta {
-                let _ = core.world.set_fluid_meta(dim, nb, foot_meta);
-                core.mark_block_dirty(dim, nb, BlockId::Bed, foot_meta);
-            }
+            let _ = core.apply_dim_block_meta(dim, nb, BlockId::Bed, foot_meta, actor, cause);
             new_meta = crate::features::blocks::bed_meta(pair_facing, true);
         } else {
             new_meta = crate::features::blocks::bed_meta(yaw_facing, false);
         }
-        let _ = core.world.set_fluid_meta(dim, pos, new_meta);
+    }
+    let outcome = core.apply_block_change(
+        player_world_id,
+        crate::core::coords::WorldPos(pos),
+        new_block,
+        new_meta,
+        actor,
+        cause,
+    );
+    if matches!(outcome, super::block_change::BlockChangeOutcome::Unloaded) {
+        return Err("Target chunk not loaded on server");
+    }
+    if !outcome.is_applied() {
+        super::inventory_use::revert_client_block(core, player_id, dim, pos, prev_block);
+        return Ok(());
     }
     if new_block == BlockId::Farmland && matches!(prev_block, BlockId::Dirt | BlockId::Grass) {
         let _ = super::inventory_auth::damage_held_tool(core, player_id, 1);
     }
     core.modified_block_count += 1;
     if player_world_id <= 1 {
-        core.mark_block_dirty(dim, pos, new_block, new_meta);
         if prev_block == BlockId::Obsidian && new_block != BlockId::Obsidian {
             super::portals::invalidate_portals_touching(core, dim, pos);
         }
         super::sim_interact::on_block_changed(core, dim, pos, prev_block, new_block);
-    } else {
-        core.emit_block_change_to_world(player_world_id, dim, pos, new_block, new_meta);
     }
     if drop_items {
         super::block_drops::spawn_break_drops(

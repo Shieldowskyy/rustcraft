@@ -262,6 +262,7 @@ impl ScriptHost {
         };
 
         let owner = host.alloc_owner();
+        core.block_changes.register_script_owner(owner, &id);
         let fuel = pkg.manifest.limits.instruction_fuel.saturating_mul(2);
         let plugin = ScriptPlugin {
             manifest: pkg.manifest.clone(),

@@ -10,7 +10,6 @@ use crate::features::physics::constants::{
 use crate::features::world::DimensionId;
 
 use super::core::{ServerCore, ServerOutgoing};
-use super::portals::broadcast_dim_block_change;
 use super::sim_blocks::update_ruststone_network;
 
 pub(super) fn tick_pressure_plates(core: &mut ServerCore) {
@@ -73,7 +72,13 @@ pub(super) fn tick_pressure_plates(core: &mut ServerCore) {
                 continue;
             }
         };
-        if !core.world.set_block(dim, pos, block) {
+        if !core.apply_dim_block(
+            dim,
+            pos,
+            block,
+            super::block_change::BlockActor::Environment,
+            super::block_change::ChangeCause::Ruststone,
+        ) {
             continue;
         }
         let key = (dim, pos);
@@ -82,7 +87,6 @@ pub(super) fn tick_pressure_plates(core: &mut ServerCore) {
         } else {
             core.sim.active_pressure_plates.remove(&key);
         }
-        broadcast_dim_block_change(core, dim, pos, block);
         core.emit(ServerOutgoing::Broadcast(ServerPacket::WorldEvent {
             event_kind: WORLD_EVENT_CLICK,
             dimension: dim.to_u8(),
