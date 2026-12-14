@@ -8,6 +8,7 @@ pub mod net;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod ota;
 pub mod storage;
+pub mod storage_io;
 pub mod system;
 pub mod threading;
 pub mod traits;

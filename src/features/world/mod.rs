@@ -12,6 +12,7 @@ pub mod gen;
 mod lighting;
 mod portals;
 mod redstone;
+pub mod region_file;
 pub mod save_meta;
 pub mod schematic;
 mod simulation;

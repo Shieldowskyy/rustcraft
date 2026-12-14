@@ -5,6 +5,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+pub use super::storage_io::{list_dir_files, read_file_range, write_file_patches};
+
 static CUSTOM_SAVES_DIR: OnceLock<PathBuf> = OnceLock::new();
 #[cfg(not(target_arch = "wasm32"))]
 static RESOLVED_SAVES_DIR: OnceLock<PathBuf> = OnceLock::new();

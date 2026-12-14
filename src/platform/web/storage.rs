@@ -113,6 +113,26 @@ impl WebVfs {
             .map(|f| (f.data.len() as u64, f.modified_unix_secs))
     }
 
+    pub fn list_dir(&self, dir: &Path) -> Vec<std::path::PathBuf> {
+        let prefix = normalize_key(dir);
+        let slash_prefix = if prefix.is_empty() {
+            String::new()
+        } else {
+            format!("{prefix}/")
+        };
+        self.files
+            .keys()
+            .filter_map(|k| {
+                let rest = if slash_prefix.is_empty() {
+                    k.as_str()
+                } else {
+                    k.strip_prefix(&slash_prefix)?
+                };
+                (!rest.is_empty() && !rest.contains('/')).then(|| std::path::PathBuf::from(k))
+            })
+            .collect()
+    }
+
     pub fn has_pending_ops(&self) -> bool {
         !self.pending_ops.is_empty()
     }
@@ -163,6 +183,11 @@ pub(crate) fn vfs_exists(path: &Path) -> bool {
 pub(crate) fn vfs_metadata(path: &Path) -> Option<(u64, u64)> {
     let key = normalize_key(path);
     WEB_VFS.with(|vfs| vfs.borrow().metadata(&key))
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn vfs_list_dir(dir: &Path) -> Vec<std::path::PathBuf> {
+    WEB_VFS.with(|vfs| vfs.borrow().list_dir(dir))
 }
 
 /// Hydrates a pre-existing IndexedDB file into `WebVfs` before `WebGame::new` loads settings/metadata.
