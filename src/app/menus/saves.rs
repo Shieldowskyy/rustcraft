@@ -203,7 +203,10 @@ impl RustCraftApp {
                     let thread_view_distance = self.settings.render_distance.clamp(2, max_vd) as u8;
 
                     thread::spawn(move || {
-                        match World::load_with_progress(&path, |stage| match stage {
+                        let _ = &path;
+                        match crate::features::server::load_or_convert_slot_world_with_progress(
+                            thread_slot,
+                            |stage| match stage {
                             WorldLoadStage::ReadingSaveFile => {
                                 worker_tracker
                                     .set_stage(t("loading.stage_reading_save"), Some(0.14));
@@ -312,7 +315,7 @@ impl RustCraftApp {
                         progress: tracker,
                     }));
                 } else {
-                    match World::load(&path) {
+                    match crate::features::server::load_or_convert_slot_world(self.save_slot) {
                         Ok(loaded_world) => {
                             let pos = loaded_world.player_position;
                             self.player.gamemode = loaded_world.gamemode;

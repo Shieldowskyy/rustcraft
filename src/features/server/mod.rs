@@ -69,6 +69,9 @@ mod sim_interact;
 mod sim_pressure_plates;
 mod simulation;
 mod skins;
+mod slot_store;
+#[cfg(test)]
+mod slot_store_tests;
 mod world_store;
 mod world_trim;
 #[cfg(test)]
@@ -109,6 +112,10 @@ pub use persistence_regions::{
 };
 pub use portals::{portal_link_from_entry, portal_link_to_entry};
 pub use replication::{PlayerDirty, Replicated, ReplicationHub, WorldDirty};
+pub use slot_store::{
+    convert_world_to_slot_dir, load_or_convert_slot_world,
+    load_or_convert_slot_world_with_progress, save_local_session_slot,
+};
 pub use world_store::{ServerChunk, ServerWorld};
 pub use world_trim::{
     parse_duration_ticks, parse_trim_args, trim_world_chunks, TrimOptions, TrimReport,

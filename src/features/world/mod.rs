@@ -16,6 +16,7 @@ pub mod region_file;
 pub mod save_meta;
 pub mod schematic;
 mod simulation;
+pub mod slot_meta;
 pub mod storage;
 mod streaming;
 pub mod tile_entity;
@@ -58,6 +59,9 @@ pub use portals::{
     ray_hits_quad_segment, PortalAxis, PortalFrame, PortalLink, PortalRenderView,
 };
 pub use save_meta::{get_save_metadata, SaveMetadata};
+pub use slot_meta::{
+    count_region_chunks_in_dir, slot_has_region_meta, slot_meta_path, SlotMeta,
+};
 pub use schematic::{
     PasteResult, Schematic, SchematicChest, SchematicFurnace, SchematicMarker, SchematicRotation,
     MAX_SCHEMATIC_VOLUME, SCHEMATIC_MAGIC,

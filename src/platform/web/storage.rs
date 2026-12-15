@@ -133,6 +133,41 @@ impl WebVfs {
             .collect()
     }
 
+    pub fn remove_prefix(&mut self, dir: &Path) {
+        let prefix = normalize_key(dir);
+        if prefix.is_empty() {
+            return;
+        }
+        let slash_prefix = format!("{prefix}/");
+        let keys: Vec<String> = self
+            .files
+            .keys()
+            .filter(|k| *k == &prefix || k.starts_with(&slash_prefix))
+            .cloned()
+            .collect();
+        for k in keys {
+            if self.files.remove(&k).is_some() {
+                self.enqueue_op(StorageOp::Delete(k));
+            }
+        }
+    }
+
+    pub fn prefix_size_bytes(&self, dir: &Path) -> u64 {
+        let prefix = normalize_key(dir);
+        let slash_prefix = if prefix.is_empty() {
+            String::new()
+        } else {
+            format!("{prefix}/")
+        };
+        self.files
+            .iter()
+            .filter(|(k, _)| {
+                slash_prefix.is_empty() || *k == &prefix || k.starts_with(&slash_prefix)
+            })
+            .map(|(_, f)| f.data.len() as u64)
+            .sum()
+    }
+
     pub fn has_pending_ops(&self) -> bool {
         !self.pending_ops.is_empty()
     }
@@ -188,6 +223,16 @@ pub(crate) fn vfs_metadata(path: &Path) -> Option<(u64, u64)> {
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn vfs_list_dir(dir: &Path) -> Vec<std::path::PathBuf> {
     WEB_VFS.with(|vfs| vfs.borrow().list_dir(dir))
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn vfs_remove_dir_all(dir: &Path) {
+    WEB_VFS.with(|vfs| vfs.borrow_mut().remove_prefix(dir));
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn vfs_dir_size_bytes(dir: &Path) -> u64 {
+    WEB_VFS.with(|vfs| vfs.borrow().prefix_size_bytes(dir))
 }
 
 /// Hydrates a pre-existing IndexedDB file into `WebVfs` before `WebGame::new` loads settings/metadata.

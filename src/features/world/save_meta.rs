@@ -155,6 +155,29 @@ pub(crate) fn parse_save_header(
 
 /// Parses the save file header in storage for `slot` and returns its `SaveMetadata`.
 pub fn get_save_metadata(slot: u8) -> SaveMetadata {
+    if super::slot_meta::slot_has_region_meta(slot) {
+        if let Ok(meta) = super::slot_meta::SlotMeta::read_from_slot(slot) {
+            let meta_path = super::slot_meta::slot_meta_path(slot);
+            let meta_path_str = meta_path.to_string_lossy();
+            let (_, last_modified_str) = format_last_modified(&meta_path_str);
+            let dir_size = crate::platform::storage::dir_size_bytes(&super::storage::save_slot_dir(slot));
+            let thumbnail = load_thumbnail(slot);
+            return SaveMetadata {
+                slot,
+                exists: true,
+                name: meta.name,
+                gamemode: meta.gamemode,
+                generator_type: meta.generator_type,
+                seed: meta.seed,
+                player_pos: meta.player_position,
+                chunk_count: meta.chunk_count as usize,
+                file_size_bytes: dir_size,
+                last_modified_str,
+                thumbnail,
+            };
+        }
+    }
+
     let path = save_path(slot);
     let path_ref = std::path::Path::new(&path);
     if !crate::platform::storage::file_exists(path_ref) {

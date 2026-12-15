@@ -144,3 +144,50 @@ pub fn list_dir_files(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
         Ok(out)
     }
 }
+
+/// Recursively deletes a directory and all its contents on native targets or `WebVfs`.
+pub fn remove_dir_all(dir: &Path) -> std::io::Result<()> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        super::web::storage::vfs_remove_dir_all(dir);
+        Ok(())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if !dir.exists() {
+            return Ok(());
+        }
+        std::fs::remove_dir_all(dir)
+    }
+}
+
+/// Computes the total byte size of all files recursively inside `dir`.
+pub fn dir_size_bytes(dir: &Path) -> u64 {
+    #[cfg(target_arch = "wasm32")]
+    {
+        super::web::storage::vfs_dir_size_bytes(dir)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        fn walk(p: &Path) -> u64 {
+            let Ok(entries) = std::fs::read_dir(p) else {
+                return 0;
+            };
+            let mut total = 0u64;
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    total = total.saturating_add(walk(&path));
+                } else if let Ok(meta) = entry.metadata() {
+                    total = total.saturating_add(meta.len());
+                }
+            }
+            total
+        }
+        if dir.exists() {
+            walk(dir)
+        } else {
+            0
+        }
+    }
+}

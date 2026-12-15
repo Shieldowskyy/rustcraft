@@ -137,8 +137,16 @@ pub fn delete_save(slot: u8) -> Result<(), String> {
     if crate::platform::storage::file_exists(p) {
         crate::platform::storage::remove_file(p).map_err(|e| e.to_string())?;
         crate::log_info!("SAVE", "Deleted save file in slot {} ({})", slot, path);
-    } else {
-        crate::log_info!("SAVE", "No existing save file in slot {} ({}) to delete", slot, path);
+    }
+    let slot_dir = save_slot_dir(slot);
+    if let Err(err) = crate::platform::storage::remove_dir_all(&slot_dir) {
+        crate::log_warn!(
+            "SAVE",
+            "Could not delete slot directory '{}' for slot {}: {}",
+            slot_dir.display(),
+            slot,
+            err
+        );
     }
     let thumb = thumbnail_path(slot);
     let _ = crate::platform::storage::remove_file(std::path::Path::new(&thumb));

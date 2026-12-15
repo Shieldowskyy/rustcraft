@@ -112,10 +112,15 @@ impl LocalServerSession {
             worldmap_max_zoom_out: crate::features::ui::minimap::MAX_TILE_ZOOM_OUT,
             ..ServerCoreConfig::default()
         };
+        let persistence = if save_slot > 0 {
+            WorldPersistence::Directory(crate::features::world::save_slot_dir(save_slot))
+        } else {
+            WorldPersistence::Memory
+        };
         let mut core = ServerCore::new(
             cfg,
             OpsStore::memory(PermissionLevel::Owner),
-            WorldPersistence::Memory,
+            persistence,
         );
         core.time_of_day = time_of_day;
         core.sim.weather = weather;
@@ -125,8 +130,10 @@ impl LocalServerSession {
             WeatherType::Thunder => 2,
         };
         core.weather_timer = core.sim.weather.timer;
-        core.portals = portals;
-        core.next_portal_id = next_portal_id;
+        if !portals.is_empty() {
+            core.portals = portals;
+            core.next_portal_id = core.next_portal_id.max(next_portal_id);
+        }
         for (pos, chest) in active_chests {
             core.sim.chests.insert((active_dim, pos), chest);
         }
@@ -140,9 +147,16 @@ impl LocalServerSession {
             core.sim.furnaces.insert((other_dim, pos), furnace);
         }
 
-        core.entities.restore_saved_entities(&saved_entities);
+        if !saved_entities.mobs.is_empty()
+            || !saved_entities.items.is_empty()
+            || !saved_entities.arrows.is_empty()
+        {
+            core.entities.restore_saved_entities(&saved_entities);
+        }
 
-        core.world.hydrate_from_loaded_world(loaded_world);
+        if !loaded_world.chunks.is_empty() || !loaded_world.other_dim.chunks.is_empty() {
+            core.world.hydrate_from_loaded_world(loaded_world);
+        }
         core.world
             .pregenerate_spawn((start_pos.x, start_pos.y, start_pos.z), 2);
 

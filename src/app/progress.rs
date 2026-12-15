@@ -197,22 +197,38 @@ impl RustCraftApp {
     }
 
     pub(crate) fn save_world_progress(&mut self) -> Result<(), String> {
-        if let Some(session) = &mut self.local_session {
-            session.sync_into_world_for_save(&mut self.world);
+        let world_result = if let Some(session) = &mut self.local_session {
             session.sync_player_for_save(&mut self.player);
-            if let Err(err) = session.save_script_stores() {
-                crate::log_warn!("SCRIPT", "Failed to save singleplayer script store: {}", err);
+            if self.save_slot > 0 {
+                crate::features::server::save_local_session_slot(
+                    session,
+                    &mut self.world,
+                    &self.camera,
+                    &self.player,
+                    self.save_slot,
+                    self.last_clean_thumbnail.as_deref(),
+                )
+            } else {
+                session.sync_into_world_for_save(&mut self.world);
+                save_current_world(
+                    &mut self.world,
+                    &self.camera,
+                    &self.player,
+                    self.save_slot,
+                    self.last_clean_thumbnail.as_deref(),
+                )
             }
         } else if self.world.is_remote_world {
             return Ok(());
-        }
-        let world_result = save_current_world(
-            &mut self.world,
-            &self.camera,
-            &self.player,
-            self.save_slot,
-            self.last_clean_thumbnail.as_deref(),
-        );
+        } else {
+            save_current_world(
+                &mut self.world,
+                &self.camera,
+                &self.player,
+                self.save_slot,
+                self.last_clean_thumbnail.as_deref(),
+            )
+        };
         let achievement_result = save_achievement_progress(self.save_slot, &self.achievements);
         let quest_result = save_quest_progress(self.save_slot, &self.quests);
         let result = world_result.and(achievement_result).and(quest_result);
@@ -325,19 +341,36 @@ impl RustCraftApp {
             let worker_tracker = tracker.clone();
 
             thread::spawn(move || {
+                let mut saved_via_slot_store = false;
+                let mut slot_store_result: Result<(), String> = Ok(());
                 if let Some(mut session) = local_session {
                     if should_save {
-                        session.sync_into_world_for_save(&mut world);
                         if !from_death_screen {
                             session.sync_player_for_save(&mut player);
                         }
+                        if save_slot > 0 {
+                            worker_tracker.set_stage(t("loading.stage_saving_world"), Some(0.25));
+                            slot_store_result = crate::features::server::save_local_session_slot(
+                                &mut session,
+                                &mut world,
+                                &camera,
+                                &player,
+                                save_slot,
+                                thumbnail.as_deref(),
+                            );
+                            saved_via_slot_store = true;
+                        } else {
+                            session.sync_into_world_for_save(&mut world);
+                        }
                     }
-                    if let Err(err) = session.save_script_stores() {
-                        crate::log_warn!(
-                            "SCRIPT",
-                            "Failed to save singleplayer script store: {}",
-                            err
-                        );
+                    if !saved_via_slot_store {
+                        if let Err(err) = session.save_script_stores() {
+                            crate::log_warn!(
+                                "SCRIPT",
+                                "Failed to save singleplayer script store: {}",
+                                err
+                            );
+                        }
                     }
                     drop(session);
                 }
@@ -345,37 +378,41 @@ impl RustCraftApp {
                 drop(embedded_server);
 
                 let updated_slot = if should_save {
-                    worker_tracker.set_stage(t("loading.stage_saving_world"), Some(0.18));
-                    let world_result = save_current_world_with_progress(
-                        &mut world,
-                        &camera,
-                        &player,
-                        save_slot,
-                        thumbnail.as_deref(),
-                        |stage| match stage {
-                            WorldSaveStage::SavingChunks { done, total } => {
-                                let frac = if total > 0 {
-                                    done as f32 / total as f32
-                                } else {
-                                    1.0
-                                };
-                                let done_s = done.to_string();
-                                let total_s = total.to_string();
-                                worker_tracker.set_stage(
-                                    t_fmt("loading.stage_saving_chunks", &[&done_s, &total_s]),
-                                    Some(0.20 + frac * 0.56),
-                                );
-                            }
-                            WorldSaveStage::SerializingData => {
-                                worker_tracker
-                                    .set_stage(t("loading.stage_saving_data"), Some(0.80));
-                            }
-                            WorldSaveStage::WritingFile => {
-                                worker_tracker
-                                    .set_stage(t("loading.stage_writing_save"), Some(0.86));
-                            }
-                        },
-                    );
+                    let world_result = if saved_via_slot_store {
+                        slot_store_result
+                    } else {
+                        worker_tracker.set_stage(t("loading.stage_saving_world"), Some(0.18));
+                        save_current_world_with_progress(
+                            &mut world,
+                            &camera,
+                            &player,
+                            save_slot,
+                            thumbnail.as_deref(),
+                            |stage| match stage {
+                                WorldSaveStage::SavingChunks { done, total } => {
+                                    let frac = if total > 0 {
+                                        done as f32 / total as f32
+                                    } else {
+                                        1.0
+                                    };
+                                    let done_s = done.to_string();
+                                    let total_s = total.to_string();
+                                    worker_tracker.set_stage(
+                                        t_fmt("loading.stage_saving_chunks", &[&done_s, &total_s]),
+                                        Some(0.20 + frac * 0.56),
+                                    );
+                                }
+                                WorldSaveStage::SerializingData => {
+                                    worker_tracker
+                                        .set_stage(t("loading.stage_saving_data"), Some(0.80));
+                                }
+                                WorldSaveStage::WritingFile => {
+                                    worker_tracker
+                                        .set_stage(t("loading.stage_writing_save"), Some(0.86));
+                                }
+                            },
+                        )
+                    };
                     worker_tracker.set_stage(t("loading.stage_saving_progress"), Some(0.92));
                     let ach_res = save_achievement_progress(save_slot, &achievements);
                     let quest_res = save_quest_progress(save_slot, &quests);
@@ -399,19 +436,35 @@ impl RustCraftApp {
             }));
             crate::log_info!("STATE", "Started asynchronous world save & exit to Main Menu");
         } else {
+            let mut saved_via_slot_store = false;
+            let mut slot_store_result: Result<(), String> = Ok(());
             if let Some(mut session) = local_session {
                 if should_save {
-                    session.sync_into_world_for_save(&mut world);
                     if !from_death_screen {
                         session.sync_player_for_save(&mut player);
                     }
+                    if save_slot > 0 {
+                        slot_store_result = crate::features::server::save_local_session_slot(
+                            &mut session,
+                            &mut world,
+                            &camera,
+                            &player,
+                            save_slot,
+                            thumbnail.as_deref(),
+                        );
+                        saved_via_slot_store = true;
+                    } else {
+                        session.sync_into_world_for_save(&mut world);
+                    }
                 }
-                if let Err(err) = session.save_script_stores() {
-                    crate::log_warn!(
-                        "SCRIPT",
-                        "Failed to save singleplayer script store: {}",
-                        err
-                    );
+                if !saved_via_slot_store {
+                    if let Err(err) = session.save_script_stores() {
+                        crate::log_warn!(
+                            "SCRIPT",
+                            "Failed to save singleplayer script store: {}",
+                            err
+                        );
+                    }
                 }
                 drop(session);
             }
@@ -419,13 +472,17 @@ impl RustCraftApp {
             drop(embedded_server);
 
             if should_save {
-                let world_result = save_current_world(
-                    &mut world,
-                    &camera,
-                    &player,
-                    save_slot,
-                    thumbnail.as_deref(),
-                );
+                let world_result = if saved_via_slot_store {
+                    slot_store_result
+                } else {
+                    save_current_world(
+                        &mut world,
+                        &camera,
+                        &player,
+                        save_slot,
+                        thumbnail.as_deref(),
+                    )
+                };
                 let ach_res = save_achievement_progress(save_slot, &achievements);
                 let quest_res = save_quest_progress(save_slot, &quests);
                 if let Err(error) = world_result.and(ach_res).and(quest_res) {
