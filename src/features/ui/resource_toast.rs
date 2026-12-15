@@ -1,7 +1,7 @@
 //! Resource pressure monitor (`ResourceMonitor`) that feeds GPU, RAM, and disk warning toasts
 //! into the shared bottom-right [`ToastManager`] when capacity thresholds are exceeded.
 
-use crate::core::i18n::{current_language, Language};
+use crate::core::i18n::t;
 use crate::features::ui::draw::pack_color;
 use crate::features::ui::toasts::ToastManager;
 use crate::platform::resources::ResourceUsage;
@@ -37,19 +37,13 @@ impl ResourceKind {
     }
 
     fn labels(self, critical: bool) -> (&'static str, &'static str) {
-        match (current_language(), self, critical) {
-            (Language::Polish, Self::Gpu, false) => ("! PAMIEC GPU", "Pamiec GPU prawie pelna"),
-            (Language::Polish, Self::Gpu, true) => ("! PAMIEC GPU", "Krytyczne zuzycie GPU"),
-            (Language::Polish, Self::Ram, false) => ("! PAMIEC RAM", "Pamiec RAM prawie pelna"),
-            (Language::Polish, Self::Ram, true) => ("! PAMIEC RAM", "Krytyczne zuzycie RAM"),
-            (Language::Polish, Self::Disk, false) => ("! DYSK", "Malo miejsca na dysku"),
-            (Language::Polish, Self::Disk, true) => ("! DYSK", "Krytycznie malo miejsca"),
-            (Language::English, Self::Gpu, false) => ("! GPU MEMORY", "GPU memory nearly full"),
-            (Language::English, Self::Gpu, true) => ("! GPU MEMORY", "Critical GPU memory usage"),
-            (Language::English, Self::Ram, false) => ("! RAM MEMORY", "System RAM nearly full"),
-            (Language::English, Self::Ram, true) => ("! RAM MEMORY", "Critical RAM usage"),
-            (Language::English, Self::Disk, false) => ("! DISK SPACE", "Low disk space"),
-            (Language::English, Self::Disk, true) => ("! DISK SPACE", "Critically low disk space"),
+        match (self, critical) {
+            (Self::Gpu, false) => (t("toast.resource.gpu_title"), t("toast.resource.gpu_warn")),
+            (Self::Gpu, true) => (t("toast.resource.gpu_title"), t("toast.resource.gpu_crit")),
+            (Self::Ram, false) => (t("toast.resource.ram_title"), t("toast.resource.ram_warn")),
+            (Self::Ram, true) => (t("toast.resource.ram_title"), t("toast.resource.ram_crit")),
+            (Self::Disk, false) => (t("toast.resource.disk_title"), t("toast.resource.disk_warn")),
+            (Self::Disk, true) => (t("toast.resource.disk_title"), t("toast.resource.disk_crit")),
         }
     }
 }

@@ -4,7 +4,7 @@
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
-use crate::core::i18n::{current_language, Language};
+use crate::core::i18n::{t, t_fmt};
 use crate::features::blocks::BlockId;
 
 use super::ItemStack;
@@ -28,31 +28,20 @@ impl SortMode {
     }
 
     pub fn label(self) -> &'static str {
-        match (current_language(), self) {
-            (Language::Polish, Self::Category) => "Kategoria",
-            (Language::Polish, Self::Name) => "Nazwa A-Z",
-            (Language::Polish, Self::Count) => "Ilosc",
-            (Language::English, Self::Category) => "Category",
-            (Language::English, Self::Name) => "Name A-Z",
-            (Language::English, Self::Count) => "Count",
+        match self {
+            Self::Category => t("inventory.sort.category"),
+            Self::Name => t("inventory.sort.name"),
+            Self::Count => t("inventory.sort.count"),
         }
     }
 
     pub fn tooltip(self, is_gamepad: bool) -> String {
-        match (current_language(), is_gamepad) {
-            (Language::Polish, false) => {
-                format!("Sortuj: {} (LPM: sortuj | PPM: tryb)", self.label())
-            }
-            (Language::Polish, true) => {
-                format!("Sortuj: {} ([A]: sortuj | [X]: tryb)", self.label())
-            }
-            (Language::English, false) => {
-                format!("Sort: {} (LMB: sort | RMB: mode)", self.label())
-            }
-            (Language::English, true) => {
-                format!("Sort: {} ([A]: sort | [X]: mode)", self.label())
-            }
-        }
+        let key = if is_gamepad {
+            "inventory.sort.tooltip_gamepad"
+        } else {
+            "inventory.sort.tooltip_mouse"
+        };
+        t_fmt(key, &[self.label()])
     }
 }
 

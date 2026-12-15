@@ -636,6 +636,20 @@
   "loading.detail_chunks": "Loaded chunks: {}/{}",
   "loading.detail_elapsed": "Elapsed: {}s",
   "loading.cancel_hint": "[ESC / B] Cancel",
-  "loading.wait_hint": "Please wait..."
+  "loading.wait_hint": "Please wait...",
+  "toast.resource.gpu_title": "! GPU MEMORY",
+  "toast.resource.gpu_warn": "GPU memory nearly full",
+  "toast.resource.gpu_crit": "Critical GPU memory usage",
+  "toast.resource.ram_title": "! RAM MEMORY",
+  "toast.resource.ram_warn": "System RAM nearly full",
+  "toast.resource.ram_crit": "Critical RAM usage",
+  "toast.resource.disk_title": "! DISK SPACE",
+  "toast.resource.disk_warn": "Low disk space",
+  "toast.resource.disk_crit": "Critically low disk space",
+  "inventory.sort.category": "Category",
+  "inventory.sort.name": "Name A-Z",
+  "inventory.sort.count": "Count",
+  "inventory.sort.tooltip_mouse": "Sort: {} (LMB: sort | RMB: mode)",
+  "inventory.sort.tooltip_gamepad": "Sort: {} ([A]: sort | [X]: mode)"
 }
 

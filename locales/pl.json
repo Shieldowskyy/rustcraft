@@ -627,6 +627,20 @@
   "loading.detail_chunks": "Załadowane chunki: {}/{}",
   "loading.detail_elapsed": "Czas łączenia: {}s",
   "loading.cancel_hint": "[ESC / B] Anuluj",
-  "loading.wait_hint": "Proszę czekać..."
+  "loading.wait_hint": "Proszę czekać...",
+  "toast.resource.gpu_title": "! PAMIEC GPU",
+  "toast.resource.gpu_warn": "Pamiec GPU prawie pelna",
+  "toast.resource.gpu_crit": "Krytyczne zuzycie GPU",
+  "toast.resource.ram_title": "! PAMIEC RAM",
+  "toast.resource.ram_warn": "Pamiec RAM prawie pelna",
+  "toast.resource.ram_crit": "Krytyczne zuzycie RAM",
+  "toast.resource.disk_title": "! DYSK",
+  "toast.resource.disk_warn": "Malo miejsca na dysku",
+  "toast.resource.disk_crit": "Krytycznie malo miejsca",
+  "inventory.sort.category": "Kategoria",
+  "inventory.sort.name": "Nazwa A-Z",
+  "inventory.sort.count": "Ilosc",
+  "inventory.sort.tooltip_mouse": "Sortuj: {} (LPM: sortuj | PPM: tryb)",
+  "inventory.sort.tooltip_gamepad": "Sortuj: {} ([A]: sortuj | [X]: tryb)"
 }
 
