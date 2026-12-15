@@ -39,8 +39,11 @@ pub struct RenderStats {
     pub subchunks_culled_frustum: u32,
     pub subchunks_culled_occlusion: u32,
     pub subchunks_empty_skipped: u32,
+    pub vertices_rendered: u32,
     pub triangles_rendered: u32,
     pub triangles_culled: u32,
+    pub entities_rendered: u32,
+    pub lights_rendered: u32,
     pub raster_threads: usize,
 }
 

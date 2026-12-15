@@ -724,6 +724,7 @@ impl WgpuSurfaceRenderer {
             &self.queue,
             app,
             &cam,
+            &frustum,
             daylight,
             brightness,
             fog_col,
@@ -1289,19 +1290,38 @@ impl WgpuSurfaceRenderer {
 
         let mut visible_tris = 0usize;
         let mut visible_chunks = 0u32;
+        let mut visible_lights = 0u32;
         for k in &self.visible_keys {
+            visible_lights = visible_lights.saturating_add(app.world.chunk_light_count(k.0, k.1));
             if let Some(&n) = self.gpu_mesh_tris.get(k) {
                 visible_tris += n as usize;
                 visible_chunks += 1;
             }
         }
+        let mut extra_draw_calls = 2u32; // sky + HUD overlay
+        for &(s, e) in &[
+            ent_ranges.opaque_fog,
+            ent_ranges.opaque_nofog,
+            ent_ranges.blend_fog,
+            ent_ranges.blend_nofog,
+            ent_ranges.hand,
+        ] {
+            if e > s {
+                extra_draw_calls += 1;
+            }
+        }
         app.renderer.last_draw_calls = if gpu_cull_active {
-            active_slab_count * 2 + trans_draws.len() as u32
+            active_slab_count * 2 + trans_draws.len() as u32 + extra_draw_calls
         } else {
-            visible_chunks
+            visible_chunks + extra_draw_calls
         };
         app.renderer.last_triangles_rendered =
             visible_tris as u32 + (self.entity_batch.indices.len() / 3) as u32;
+        app.renderer.last_vertices_rendered = (visible_tris as u32)
+            .saturating_mul(3)
+            .saturating_add(self.entity_batch.verts.len() as u32);
+        app.renderer.last_entities_rendered = ent_ranges.entities_rendered;
+        app.renderer.last_lights_rendered = visible_lights;
         app.renderer.last_triangles_culled =
             self.total_gpu_mesh_tris.saturating_sub(visible_tris) as u32;
         app.renderer.last_subchunks_rendered = (self.visible_keys.len() * NUM_SUBCHUNKS) as u32;

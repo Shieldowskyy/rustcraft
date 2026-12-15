@@ -174,12 +174,53 @@ impl WebGl2Renderer {
 
         let loaded_count = self.chunks.active.len();
         let vis_count = visible.len();
+        let mut visible_lights = 0u32;
+        for &(cx, cz) in &visible {
+            visible_lights = visible_lights.saturating_add(app.world.chunk_light_count(cx, cz));
+        }
+        let mut entities_rendered = 0u32;
+        if !is_occluded {
+            let frustum =
+                crate::features::rendering::software::FrustumPlanes::from_view_proj(&view_proj);
+            for m in &app.mob_manager.mobs {
+                let r = (m.kind.half_width() + 0.35).max(0.7);
+                if frustum.aabb_visible(
+                    m.pos.x - r, m.pos.x + r, m.pos.y - 0.1, m.pos.y + m.kind.height().max(1.0) + 0.2,
+                    m.pos.z - r, m.pos.z + r,
+                ) {
+                    entities_rendered += 1;
+                }
+            }
+            for item in &app.items {
+                let p = item.position;
+                if frustum.aabb_visible(p.x - 0.4, p.x + 0.4, p.y - 0.2, p.y + 0.6, p.z - 0.4, p.z + 0.4) {
+                    entities_rendered += 1;
+                }
+            }
+            for a in &app.arrows {
+                let p = a.position;
+                if frustum.aabb_visible(p.x - 0.5, p.x + 0.5, p.y - 0.5, p.y + 0.5, p.z - 0.5, p.z + 0.5) {
+                    entities_rendered += 1;
+                }
+            }
+            for t in &app.world.primed_tnts {
+                let p = t.pos;
+                if frustum.aabb_visible(p.x - 0.6, p.x + 0.6, p.y - 0.1, p.y + 1.1, p.z - 0.6, p.z + 0.6) {
+                    entities_rendered += 1;
+                }
+            }
+        }
         app.renderer.set_frame_telemetry(
             draw_calls,
             total_tris,
             culled_tris,
             (vis_count * NUM_SUBCHUNKS) as u32,
             (loaded_count.saturating_sub(vis_count) * NUM_SUBCHUNKS) as u32,
+        );
+        app.renderer.set_frame_extras(
+            total_tris.saturating_mul(3),
+            entities_rendered,
+            visible_lights,
         );
     }
 

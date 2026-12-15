@@ -11,6 +11,7 @@ use crate::features::rendering::gpu_batch::{
     append_lightning_bolts, append_mob, append_mob_lit, append_offhand_3d, append_particles,
     append_player_with_skin_lit, append_precipitation, append_tnt_lit, EntityQuadSink,
 };
+use crate::features::rendering::software::FrustumPlanes;
 use crate::features::rendering::DEFAULT_ENTITY_LIGHT;
 use crate::features::world::{DimensionId, PortalRenderView};
 use crate::graphics::atlas::TextureId;
@@ -177,6 +178,7 @@ pub(super) struct EntityPassRanges {
     pub(super) blend_nofog: (u32, u32),
     pub(super) hand: (u32, u32),
     pub(super) portal_entities: [(u32, u32); 2],
+    pub(super) entities_rendered: u32,
 }
 
 /// Dynamic vertex/index GPU buffers for transient per-frame entity batches.
@@ -253,6 +255,7 @@ pub(super) fn collect_world_entities(
     queue: &::wgpu::Queue,
     app: &mut RustCraftApp,
     cam: &Camera,
+    frustum: &FrustumPlanes,
     daylight: f32,
     brightness: f32,
     fog_col: [f32; 3],
@@ -262,6 +265,7 @@ pub(super) fn collect_world_entities(
 ) -> EntityPassRanges {
     batch.clear();
     const LIGHT_DT: f32 = 1.0 / 60.0;
+    let mut entities_rendered = 0u32;
 
     let a1_start = 0u32;
     if app.camera_perspective != CameraPerspective::FirstPerson && !is_menu_backdrop {
@@ -270,6 +274,7 @@ pub(super) fn collect_world_entities(
             app.camera.position.y - app.current_eye_offset,
             app.camera.position.z,
         );
+        entities_rendered += 1;
         let held = app.player.inventory.hotbar[app.player.selected_hotbar_slot as usize]
             .map(|s| s.block);
         let offhand = app.player.inventory.offhand.map(|s| s.block);
@@ -320,6 +325,17 @@ pub(super) fn collect_world_entities(
         })
         .unwrap_or_default();
     for (id, feet_pos) in remote_ids {
+        if !frustum.aabb_visible(
+            feet_pos.x - 0.6,
+            feet_pos.x + 0.6,
+            feet_pos.y,
+            feet_pos.y + 2.0,
+            feet_pos.z - 0.6,
+            feet_pos.z + 0.6,
+        ) {
+            continue;
+        }
+        entities_rendered += 1;
         let light = app.sample_entity_light((1u64 << 60) | id as u64, feet_pos, 0.6, LIGHT_DT);
         let resolved_skin = skin_cache.resolve(queue, app.remote_player_skins.get(&id));
         if let Some(rp) = app
@@ -351,7 +367,7 @@ pub(super) fn collect_world_entities(
 
     if !is_occluded {
         for mob_idx in 0..app.mob_manager.mobs.len() {
-            let (id, pos, yaw, walk, hurt_timer, h, is_npc, skin_hash) = {
+            let (id, pos, yaw, walk, hurt_timer, h, full_h, r_xz, is_npc, skin_hash) = {
                 let m = &app.mob_manager.mobs[mob_idx];
                 (
                     m.id,
@@ -360,10 +376,23 @@ pub(super) fn collect_world_entities(
                     m.walk_phase,
                     m.hurt_timer,
                     (m.kind.height() * 0.5).min(0.8),
+                    m.kind.height().max(1.0),
+                    (m.kind.half_width() + 0.35).max(0.7),
                     m.is_humanoid_npc(),
                     m.skin_hash,
                 )
             };
+            if !frustum.aabb_visible(
+                pos.x - r_xz,
+                pos.x + r_xz,
+                pos.y - 0.1,
+                pos.y + full_h + 0.2,
+                pos.z - r_xz,
+                pos.z + r_xz,
+            ) {
+                continue;
+            }
+            entities_rendered += 1;
             let light = app.sample_entity_light((2u64 << 60) | id as u64, pos, h, LIGHT_DT);
             if is_npc {
                 let hurt = if hurt_timer > 0.0 { 0.65 } else { 0.0 };
@@ -400,6 +429,17 @@ pub(super) fn collect_world_entities(
         }
         for tnt_idx in 0..app.world.primed_tnts.len() {
             let pos = app.world.primed_tnts[tnt_idx].pos;
+            if !frustum.aabb_visible(
+                pos.x - 0.6,
+                pos.x + 0.6,
+                pos.y - 0.1,
+                pos.y + 1.1,
+                pos.z - 0.6,
+                pos.z + 0.6,
+            ) {
+                continue;
+            }
+            entities_rendered += 1;
             let light = app.sample_entity_light((5u64 << 60) | tnt_idx as u64, pos, 0.5, LIGHT_DT);
             append_tnt_lit(
                 batch,
@@ -436,6 +476,17 @@ pub(super) fn collect_world_entities(
                 let item = &app.items[item_idx];
                 (item.id, item.position)
             };
+            if !frustum.aabb_visible(
+                pos.x - 0.4,
+                pos.x + 0.4,
+                pos.y - 0.2,
+                pos.y + 0.6,
+                pos.z - 0.4,
+                pos.z + 0.4,
+            ) {
+                continue;
+            }
+            entities_rendered += 1;
             let light = app.sample_entity_light((3u64 << 60) | id as u64, pos, 0.2, LIGHT_DT);
             append_dropped_item_3d_lit(batch, &app.items[item_idx], daylight, brightness, light);
         }
@@ -448,7 +499,11 @@ pub(super) fn collect_world_entities(
             append_particles(batch, &app.particles.particles, cam);
         }
         if let Some(bobber) = &app.fishing_bobber {
-            append_fishing_bobber(batch, bobber, cam);
+            let bp = bobber.pos;
+            if frustum.aabb_visible(bp.x - 0.3, bp.x + 0.3, bp.y - 0.3, bp.y + 0.3, bp.z - 0.3, bp.z + 0.3) {
+                entities_rendered += 1;
+                append_fishing_bobber(batch, bobber, cam);
+            }
         }
         let ent_lighting = app.settings.entity_lighting;
         for arrow_idx in 0..app.arrows.len() {
@@ -456,6 +511,17 @@ pub(super) fn collect_world_entities(
                 let a = &app.arrows[arrow_idx];
                 (a.id, a.position)
             };
+            if !frustum.aabb_visible(
+                arrow_pos.x - 0.5,
+                arrow_pos.x + 0.5,
+                arrow_pos.y - 0.5,
+                arrow_pos.y + 0.5,
+                arrow_pos.z - 0.5,
+                arrow_pos.z + 0.5,
+            ) {
+                continue;
+            }
+            entities_rendered += 1;
             let light = ent_lighting.then(|| {
                 app.sample_entity_light((4u64 << 60) | arrow_id as u64, arrow_pos, 0.1, LIGHT_DT)
             });
@@ -606,5 +672,6 @@ pub(super) fn collect_world_entities(
         blend_nofog: (b2_start, b2_end),
         hand: (hand_start, hand_end),
         portal_entities,
+        entities_rendered,
     }
 }

@@ -8,6 +8,8 @@ impl RustCraftApp {
         let caps = capabilities();
         let (draw_calls, tris_rendered, tris_culled, subchunks_rendered, subchunks_culled) =
             self.renderer.last_render_telemetry();
+        let (vertices_rendered, entities_rendered, lights_rendered) =
+            self.renderer.last_render_extras();
         let raster_threads = crate::platform::threading::raster_thread_count();
         let (renderer_name, gpu_device, driver_info) = self.renderer.renderer_info();
 
@@ -21,8 +23,11 @@ impl RustCraftApp {
             subchunks_culled_frustum: subchunks_culled,
             subchunks_culled_occlusion: 0,
             subchunks_empty_skipped: 0,
+            vertices_rendered,
             triangles_rendered: tris_rendered,
             triangles_culled: tris_culled,
+            entities_rendered,
+            lights_rendered,
             raster_threads,
         };
 
@@ -171,8 +176,11 @@ impl RustCraftApp {
             gpu_device: cur_profiler.render_stats.gpu_device.clone(),
             driver_info: cur_profiler.render_stats.driver_info.clone(),
             draw_calls: cur_profiler.render_stats.draw_calls,
+            vertices_rendered: cur_profiler.render_stats.vertices_rendered,
             triangles_rendered: cur_profiler.render_stats.triangles_rendered,
             triangles_culled: cur_profiler.render_stats.triangles_culled,
+            entities_rendered: cur_profiler.render_stats.entities_rendered,
+            lights_rendered: cur_profiler.render_stats.lights_rendered,
             subchunks_rendered: cur_profiler.render_stats.subchunks_rendered,
             subchunks_culled_frustum: cur_profiler.render_stats.subchunks_culled_frustum,
             raster_threads: cur_profiler.render_stats.raster_threads,

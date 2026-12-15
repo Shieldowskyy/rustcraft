@@ -221,9 +221,13 @@ impl RustCraftApp {
             overlay_cam.yaw,
             overlay_cam.pitch,
         );
+        let overlay_frustum =
+            crate::features::rendering::software::FrustumPlanes::from_view_proj(&overlay_vp);
+        let mut entities_rendered = 0u32;
 
         if !is_occluded {
             if self.camera_perspective != CameraPerspective::FirstPerson {
+                entities_rendered += 1;
                 let feet_pos = Vec3::new(
                     self.camera.position.x,
                     self.camera.position.y - self.current_eye_offset,
@@ -276,7 +280,7 @@ impl RustCraftApp {
 
             let mob_count = self.mob_manager.mobs.len();
             for mob_idx in 0..mob_count {
-                let (mob_id, mob_pos, mob_yaw, mob_walk, mob_hurt, mob_h, is_npc, skin_hash, custom_name) = {
+                let (mob_id, mob_pos, mob_yaw, mob_walk, mob_hurt, mob_h, mob_r, is_npc, skin_hash, custom_name) = {
                     let mob = &self.mob_manager.mobs[mob_idx];
                     (
                         mob.id,
@@ -285,11 +289,23 @@ impl RustCraftApp {
                         mob.walk_phase,
                         mob.hurt_timer,
                         mob.kind.height(),
+                        (mob.kind.half_width() + 0.35).max(0.7),
                         mob.is_humanoid_npc(),
                         mob.skin_hash,
                         mob.is_name_visible().then(|| mob.custom_name.clone()).flatten(),
                     )
                 };
+                if !overlay_frustum.aabb_visible(
+                    mob_pos.x - mob_r,
+                    mob_pos.x + mob_r,
+                    mob_pos.y - 0.1,
+                    mob_pos.y + mob_h.max(1.0) + 0.2,
+                    mob_pos.z - mob_r,
+                    mob_pos.z + mob_r,
+                ) {
+                    continue;
+                }
+                entities_rendered += 1;
                 let (sky, block) = self.sample_entity_light(
                     (2u64 << 60) | mob_id as u64,
                     mob_pos,
@@ -336,6 +352,17 @@ impl RustCraftApp {
                     let tnt = &self.world.primed_tnts[tnt_idx];
                     (tnt.pos, tnt.fuse)
                 };
+                if !overlay_frustum.aabb_visible(
+                    tnt_pos.x - 0.6,
+                    tnt_pos.x + 0.6,
+                    tnt_pos.y - 0.1,
+                    tnt_pos.y + 1.1,
+                    tnt_pos.z - 0.6,
+                    tnt_pos.z + 0.6,
+                ) {
+                    continue;
+                }
+                entities_rendered += 1;
                 let (sky, block) =
                     self.sample_entity_light((5u64 << 60) | tnt_idx as u64, tnt_pos, 0.5, dt);
                 self.renderer.set_entity_light(sky, block);
@@ -368,6 +395,17 @@ impl RustCraftApp {
                     let item = &self.items[item_idx];
                     (item.id, item.position, item.age, item.block)
                 };
+                if !overlay_frustum.aabb_visible(
+                    item_pos.x - 0.4,
+                    item_pos.x + 0.4,
+                    item_pos.y - 0.2,
+                    item_pos.y + 0.6,
+                    item_pos.z - 0.4,
+                    item_pos.z + 0.4,
+                ) {
+                    continue;
+                }
+                entities_rendered += 1;
                 let (sky, block) = self.sample_entity_light(
                     (3u64 << 60) | item_id as u64,
                     item_pos,
@@ -436,6 +474,10 @@ impl RustCraftApp {
             }
 
             if let Some(bobber) = &self.fishing_bobber {
+                let bp = bobber.pos;
+                if overlay_frustum.aabb_visible(bp.x - 0.3, bp.x + 0.3, bp.y - 0.3, bp.y + 0.3, bp.z - 0.3, bp.z + 0.3) {
+                    entities_rendered += 1;
+                }
                 let bob_color = if bobber.in_water && bobber.bite_timer <= 0.0 {
                     [1.0, 0.3, 0.1]
                 } else {
@@ -464,6 +506,17 @@ impl RustCraftApp {
                     let arrow = &self.arrows[arrow_idx];
                     (arrow.id, arrow.position, arrow.velocity)
                 };
+                if !overlay_frustum.aabb_visible(
+                    arrow_pos.x - 0.5,
+                    arrow_pos.x + 0.5,
+                    arrow_pos.y - 0.5,
+                    arrow_pos.y + 0.5,
+                    arrow_pos.z - 0.5,
+                    arrow_pos.z + 0.5,
+                ) {
+                    continue;
+                }
+                entities_rendered += 1;
                 let [lr, lg, lb] = if self.settings.entity_lighting {
                     let (sky, block) = self.sample_entity_light(
                         (4u64 << 60) | arrow_id as u64,
@@ -544,6 +597,17 @@ impl RustCraftApp {
             })
             .unwrap_or_default();
         for (id, feet_pos) in remote_render_ids {
+            if !overlay_frustum.aabb_visible(
+                feet_pos.x - 0.6,
+                feet_pos.x + 0.6,
+                feet_pos.y,
+                feet_pos.y + 2.0,
+                feet_pos.z - 0.6,
+                feet_pos.z + 0.6,
+            ) {
+                continue;
+            }
+            entities_rendered += 1;
             let (sky, block) =
                 self.sample_entity_light((1u64 << 60) | id as u64, feet_pos, 0.6, dt);
             let tag_pos = feet_pos + Vec3::new(0.0, 2.22, 0.0);
@@ -621,6 +685,7 @@ impl RustCraftApp {
         if let Some(e_start) = render_entities_start {
             cur_profiler.render_entities_ms = e_start.elapsed().as_secs_f32() * 1000.0;
         }
+        self.renderer.last_entities_rendered = entities_rendered;
 
         overlay_cam
     }

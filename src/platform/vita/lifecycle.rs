@@ -197,11 +197,55 @@ pub fn run_vita_app() {
 
             let (draw_calls, tris_rendered, tris_culled, subchunks_rendered, subchunks_culled) =
                 gxm.last_render_telemetry();
+            let frustum = crate::features::rendering::software::FrustumPlanes::from_view_proj(
+                &frame_params
+                    .camera
+                    .projection_matrix(app.width as f32 / app.height as f32)
+                    .mul(&frame_params.camera.view_matrix()),
+            );
+            drop(frame_params);
             app.renderer.last_draw_calls = draw_calls;
+            app.renderer.last_vertices_rendered = tris_rendered.saturating_mul(3);
             app.renderer.last_triangles_rendered = tris_rendered;
             app.renderer.last_triangles_culled = tris_culled;
             app.renderer.last_subchunks_rendered = subchunks_rendered;
             app.renderer.last_subchunks_culled = subchunks_culled;
+            let mut visible_lights = 0u32;
+            for &k in app.world.chunks.keys() {
+                if frustum.chunk_visible(k) {
+                    visible_lights = visible_lights.saturating_add(app.world.chunk_light_count(k.0, k.1));
+                }
+            }
+            let mut entities_rendered = 0u32;
+            for m in &app.mob_manager.mobs {
+                let r = (m.kind.half_width() + 0.35).max(0.7);
+                if frustum.aabb_visible(
+                    m.pos.x - r, m.pos.x + r, m.pos.y - 0.1, m.pos.y + m.kind.height().max(1.0) + 0.2,
+                    m.pos.z - r, m.pos.z + r,
+                ) {
+                    entities_rendered += 1;
+                }
+            }
+            for item in &app.items {
+                let p = item.position;
+                if frustum.aabb_visible(p.x - 0.4, p.x + 0.4, p.y - 0.2, p.y + 0.6, p.z - 0.4, p.z + 0.4) {
+                    entities_rendered += 1;
+                }
+            }
+            for a in &app.arrows {
+                let p = a.position;
+                if frustum.aabb_visible(p.x - 0.5, p.x + 0.5, p.y - 0.5, p.y + 0.5, p.z - 0.5, p.z + 0.5) {
+                    entities_rendered += 1;
+                }
+            }
+            for t in &app.world.primed_tnts {
+                let p = t.pos;
+                if frustum.aabb_visible(p.x - 0.6, p.x + 0.6, p.y - 0.1, p.y + 1.1, p.z - 0.6, p.z + 0.6) {
+                    entities_rendered += 1;
+                }
+            }
+            app.renderer.last_entities_rendered = entities_rendered;
+            app.renderer.last_lights_rendered = visible_lights;
 
             let need_shot = app
                 .profiler_server

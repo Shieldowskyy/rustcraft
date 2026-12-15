@@ -70,8 +70,11 @@ impl Renderer {
             current_fog_color: [0.75, 0.85, 1.0],
             entity_light_override: None,
             last_draw_calls: 0,
+            last_vertices_rendered: 0,
             last_triangles_rendered: 0,
             last_triangles_culled: 0,
+            last_entities_rendered: 0,
+            last_lights_rendered: 0,
             last_subchunks_rendered: 0,
             last_subchunks_culled: 0,
             async_mesher: if capabilities().uses_hardware_gxm {
@@ -130,6 +133,15 @@ impl Renderer {
     }
 
     #[inline(always)]
+    pub fn last_render_extras(&self) -> (u32, u32, u32) {
+        (
+            self.last_vertices_rendered,
+            self.last_entities_rendered,
+            self.last_lights_rendered,
+        )
+    }
+
+    #[inline(always)]
     pub fn last_render_telemetry(&self) -> (u32, u32, u32, u32, u32) {
         (
             self.last_draw_calls,
@@ -170,10 +182,22 @@ impl Renderer {
         subchunks_culled: u32,
     ) {
         self.last_draw_calls = draw_calls;
+        self.last_vertices_rendered = tris_rendered.saturating_mul(3);
         self.last_triangles_rendered = tris_rendered;
         self.last_triangles_culled = tris_culled;
         self.last_subchunks_rendered = subchunks_rendered;
         self.last_subchunks_culled = subchunks_culled;
+    }
+
+    pub fn set_frame_extras(
+        &mut self,
+        vertices_rendered: u32,
+        entities_rendered: u32,
+        lights_rendered: u32,
+    ) {
+        self.last_vertices_rendered = vertices_rendered;
+        self.last_entities_rendered = entities_rendered;
+        self.last_lights_rendered = lights_rendered;
     }
 
     pub fn backend_name(&self) -> &'static str {

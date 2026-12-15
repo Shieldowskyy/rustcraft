@@ -36,8 +36,11 @@ pub struct ProfilerSnapshot {
     pub gpu_device: String,
     pub driver_info: String,
     pub draw_calls: u32,
+    pub vertices_rendered: u32,
     pub triangles_rendered: u32,
     pub triangles_culled: u32,
+    pub entities_rendered: u32,
+    pub lights_rendered: u32,
     pub subchunks_rendered: u32,
     pub subchunks_culled_frustum: u32,
     pub raster_threads: usize,
@@ -105,8 +108,11 @@ impl ProfilerSnapshot {
 \"gpu_device\":\"{}\",\
 \"driver_info\":\"{}\",\
 \"draw_calls\":{},\
+\"vertices_rendered\":{},\
 \"triangles_rendered\":{},\
 \"triangles_culled\":{},\
+\"entities_rendered\":{},\
+\"lights_rendered\":{},\
 \"subchunks_rendered\":{},\
 \"subchunks_culled\":{},\
 \"raster_threads\":{}\
@@ -173,8 +179,11 @@ impl ProfilerSnapshot {
             escape_json(&self.gpu_device),
             escape_json(&self.driver_info),
             self.draw_calls,
+            self.vertices_rendered,
             self.triangles_rendered,
             self.triangles_culled,
+            self.entities_rendered,
+            self.lights_rendered,
             self.subchunks_rendered,
             self.subchunks_culled_frustum,
             self.raster_threads,
@@ -204,7 +213,7 @@ impl ProfilerSnapshot {
 
     pub fn to_csv_row(&self) -> String {
         format!(
-            "{},{},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{},{},{},{},{},\"{}\",{},\"{}\",{},{:.1},{},{}\n",
+            "{},{},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{},{},{},{},{},{},{},{},\"{}\",{},\"{}\",{},{:.1},{},{}\n",
             self.timestamp_ms,
             self.fps,
             self.frame_time_ms,
@@ -221,8 +230,11 @@ impl ProfilerSnapshot {
             self.framebuffers_bytes as f32 / (1024.0 * 1024.0),
             self.cdram_bytes as f32 / (1024.0 * 1024.0),
             self.draw_calls,
+            self.vertices_rendered,
             self.triangles_rendered,
             self.triangles_culled,
+            self.entities_rendered,
+            self.lights_rendered,
             self.subchunks_rendered,
             self.chunks_loaded,
             self.biome,

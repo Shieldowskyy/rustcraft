@@ -73,6 +73,14 @@ pub(crate) struct ChunkSpatialIndex {
 }
 
 impl ChunkSpatialIndex {
+    /// Returns the number of block light sources (torches + ruststone/lava/glowstone lights) in chunk `(cx, cz)`.
+    #[inline]
+    pub(crate) fn chunk_light_count(&self, cx: i32, cz: i32) -> u32 {
+        let t = self.torches.get(&(cx, cz)).map_or(0, Vec::len);
+        let r = self.ruststone_lights.get(&(cx, cz)).map_or(0, Vec::len);
+        (t + r) as u32
+    }
+
     pub(crate) fn clear(&mut self) {
         self.torches.clear();
         self.ruststone_lights.clear();

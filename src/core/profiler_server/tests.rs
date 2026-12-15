@@ -38,8 +38,11 @@ fn test_profiler_snapshot_json_and_csv_formatting() {
         gpu_device: "Test GPU".to_string(),
         driver_info: "Test Driver".to_string(),
         draw_calls: 42,
+        vertices_rendered: 46200,
         triangles_rendered: 15400,
         triangles_culled: 3200,
+        entities_rendered: 17,
+        lights_rendered: 9,
         subchunks_rendered: 120,
         subchunks_culled_frustum: 40,
         raster_threads: 16,
@@ -68,6 +71,11 @@ fn test_profiler_snapshot_json_and_csv_formatting() {
     assert!(json.contains("\"fps\":60"));
     assert!(json.contains("\"pipeline\":\"vulkan\""));
     assert!(json.contains("\"total_mb\":32.00"));
+    assert!(json.contains("\"draw_calls\":42"));
+    assert!(json.contains("\"vertices_rendered\":46200"));
+    assert!(json.contains("\"triangles_rendered\":15400"));
+    assert!(json.contains("\"entities_rendered\":17"));
+    assert!(json.contains("\"lights_rendered\":9"));
     assert!(json.contains("\"chunks_loaded\":144"));
     assert!(json.contains("\"is_paused\":false"));
     assert!(json.contains("\"render_distance\":6"));

@@ -463,7 +463,7 @@ impl RustCraftApp {
                 MemoryBreakdown::to_mb(self.profiler.memory.framebuffers_bytes)
             );
 
-            while self.debug_lines.len() < 11 {
+            while self.debug_lines.len() < 12 {
                 self.debug_lines.push(String::with_capacity(96));
             }
             self.debug_lines[10].clear();
@@ -477,8 +477,20 @@ impl RustCraftApp {
                 self.renderer.mesh_cache_version()
             );
 
+            self.debug_lines[11].clear();
+            let stats = &self.profiler.render_stats;
+            let _ = write!(
+                &mut self.debug_lines[11],
+                "Render: {} DC | {} verts / {} tris | {} ent | {} lights",
+                stats.draw_calls,
+                stats.vertices_rendered,
+                stats.triangles_rendered,
+                stats.entities_rendered,
+                stats.lights_rendered
+            );
+
             if self.profiler_enabled {
-                while self.debug_right_lines.len() < 14 {
+                while self.debug_right_lines.len() < 15 {
                     self.debug_right_lines.push(String::with_capacity(96));
                 }
                 let mem = &self.profiler.memory;
@@ -549,12 +561,18 @@ impl RustCraftApp {
                 self.debug_right_lines[12].clear();
                 let _ = write!(
                     &mut self.debug_right_lines[12],
-                    "Triangles: {} ren / {} cul",
-                    stats.triangles_rendered, stats.triangles_culled
+                    "Verts: {} | Tris: {} ren / {} cul",
+                    stats.vertices_rendered, stats.triangles_rendered, stats.triangles_culled
                 );
                 self.debug_right_lines[13].clear();
                 let _ = write!(
                     &mut self.debug_right_lines[13],
+                    "Entities (ren): {} | Lights (ren): {}",
+                    stats.entities_rendered, stats.lights_rendered
+                );
+                self.debug_right_lines[14].clear();
+                let _ = write!(
+                    &mut self.debug_right_lines[14],
                     "Subchunks: {} ren / {} cul",
                     stats.subchunks_rendered, stats.subchunks_culled_frustum
                 );

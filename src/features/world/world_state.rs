@@ -136,6 +136,12 @@ impl World {
         }
     }
 
+    /// Returns the number of active block light sources (torches + ruststone/lava/glowstone lights) in chunk `(cx, cz)`.
+    #[inline]
+    pub fn chunk_light_count(&self, cx: i32, cz: i32) -> u32 {
+        self.spatial_index.chunk_light_count(cx, cz)
+    }
+
     pub fn raycast(&self, origin: Vec3, dir: Vec3, max_dist: f32) -> Option<RaycastHit> {
         crate::features::physics::raycast_world(self, origin, dir, max_dist)
     }

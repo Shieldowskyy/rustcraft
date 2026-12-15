@@ -293,7 +293,7 @@
     <div class="card">
       <div class="card-title">Render Telemetry <span>GPU/CPU</span></div>
       <div class="metric-val" id="val-tris" style="color: var(--accent-amber);">--</div>
-      <div class="metric-sub" id="val-drawcalls">Draw calls: -- | Subchunks: --</div>
+      <div class="metric-sub" id="val-drawcalls">Draw calls: -- | Verts: -- | Ent: -- | Lights: --</div>
     </div>
     <div class="card">
       <div class="card-title">World & Chunks <span>VOXELS</span></div>
@@ -402,6 +402,8 @@
         <tbody>
           <tr><td>Frustum Culled Subchunks</td><td id="tbl-culled-sub">--</td></tr>
           <tr><td>Triangles Culled</td><td id="tbl-culled-tris">--</td></tr>
+          <tr><td>Vertices / Triangles</td><td id="tbl-verts-tris">--</td></tr>
+          <tr><td>Rendered Entities / Lights</td><td id="tbl-ent-lights">--</td></tr>
           <tr><td>Current Biome</td><td id="tbl-biome">--</td></tr>
           <tr><td>Daylight Sun Factor</td><td id="tbl-daylight">--</td></tr>
         </tbody>
@@ -523,7 +525,10 @@
       document.getElementById('val-ram-detail').textContent = `Voxels: ${data.memory.voxels_mb.toFixed(2)}MB | Mesh: ${data.memory.mesh_cache_mb.toFixed(2)}MB`;
 
       document.getElementById('val-tris').textContent = `${data.render.triangles_rendered.toLocaleString()} tris`;
-      document.getElementById('val-drawcalls').textContent = `Draw calls: ${data.render.draw_calls} | Subchunks: ${data.render.subchunks_rendered}/${data.render.subchunks_rendered + data.render.subchunks_culled}`;
+      const vertsRen = data.render.vertices_rendered ?? (data.render.triangles_rendered * 3);
+      const entRen = data.render.entities_rendered ?? 0;
+      const lightsRen = data.render.lights_rendered ?? 0;
+      document.getElementById('val-drawcalls').textContent = `DC: ${data.render.draw_calls} | Verts: ${vertsRen.toLocaleString()} | Ent: ${entRen} | Lights: ${lightsRen}`;
 
       document.getElementById('val-chunks').textContent = `${data.world.chunks_loaded} Chunks`;
       document.getElementById('val-coords').textContent = `XYZ: ${data.world.player_x.toFixed(1)} / ${data.world.player_y.toFixed(1)} / ${data.world.player_z.toFixed(1)} (${data.world.biome})`;
@@ -548,6 +553,8 @@
       document.getElementById('tbl-driver').textContent = data.render.driver_info;
       document.getElementById('tbl-threads').textContent = `${data.render.raster_threads} worker threads`;
       document.getElementById('tbl-culled-sub').textContent = `${data.render.subchunks_culled} subchunks`;
+      document.getElementById('tbl-verts-tris').textContent = `${vertsRen.toLocaleString()} verts / ${data.render.triangles_rendered.toLocaleString()} tris`;
+      document.getElementById('tbl-ent-lights').textContent = `${entRen} entities / ${lightsRen} lights`;
       document.getElementById('tbl-culled-tris').textContent = `${data.render.triangles_culled.toLocaleString()} tris`;
       document.getElementById('tbl-biome').textContent = data.world.biome;
       document.getElementById('tbl-daylight').textContent = `${(data.world.daylight * 100).toFixed(0)}% Daylight`;

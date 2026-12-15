@@ -173,7 +173,7 @@ impl ProfilerServer {
                 &hist_json,
             );
         } else if path == "/api/export.csv" {
-            let mut csv = "timestamp,fps,total_ms,terrain_ms,trans_ms,io_ms,tick_ms,clouds_ms,entities_ms,ui_ms,ram_total_mb,ram_voxels_mb,ram_mesh_mb,ram_fb_mb,cdram_mb,draw_calls,tris_rendered,tris_culled,subchunks_rendered,chunks_loaded,biome,is_paused,state,render_distance,fov,msaa,fps_limit\n".to_string();
+            let mut csv = "timestamp,fps,total_ms,terrain_ms,trans_ms,io_ms,tick_ms,clouds_ms,entities_ms,ui_ms,ram_total_mb,ram_voxels_mb,ram_mesh_mb,ram_fb_mb,cdram_mb,draw_calls,verts_rendered,tris_rendered,tris_culled,entities_rendered,lights_rendered,subchunks_rendered,chunks_loaded,biome,is_paused,state,render_distance,fov,msaa,fps_limit\n".to_string();
             if let Ok(hist) = history.lock() {
                 for item in hist.iter() {
                     csv.push_str(&item.to_csv_row());
