@@ -224,8 +224,8 @@ fn test_entity_lighting_default_and_persistence_roundtrip() {
             .entity_lighting
     );
 
-    // Older settings without trailing entity_lighting + discord_rich_presence + portal_fx bytes must default to true.
-    let legacy = &encoded_off[..encoded_off.len() - 3];
+    // Older settings without trailing entity_lighting + discord_rich_presence + portal_fx + show_resource_warnings bytes must default to true.
+    let legacy = &encoded_off[..encoded_off.len() - 4];
     assert!(
         GameSettings::decode_bytes(legacy)
             .expect("legacy RCST")
@@ -254,8 +254,8 @@ fn test_discord_rich_presence_default_and_persistence_roundtrip() {
             .discord_rich_presence
     );
 
-    // Older settings without trailing discord_rich_presence + portal_fx bytes must default to true.
-    let legacy = &encoded_off[..encoded_off.len() - 2];
+    // Older settings without trailing discord_rich_presence + portal_fx + show_resource_warnings bytes must default to true.
+    let legacy = &encoded_off[..encoded_off.len() - 3];
     assert!(
         GameSettings::decode_bytes(legacy)
             .expect("legacy RCST")
@@ -283,12 +283,44 @@ fn test_portal_fx_default_and_persistence_roundtrip() {
             .portal_fx
     );
 
-    // Older settings without trailing portal_fx byte must default to true.
-    let legacy = &encoded_off[..encoded_off.len() - 1];
+    // Older settings without trailing portal_fx + show_resource_warnings bytes must default to true.
+    let legacy = &encoded_off[..encoded_off.len() - 2];
     assert!(
         GameSettings::decode_bytes(legacy)
             .expect("legacy RCST")
             .portal_fx
+    );
+}
+
+#[test]
+fn test_resource_warnings_default_and_persistence_roundtrip() {
+    let mut settings = GameSettings::default();
+    assert!(
+        settings.show_resource_warnings,
+        "show_resource_warnings must be enabled by default"
+    );
+
+    let encoded_on = settings.encode_bytes();
+    assert!(
+        GameSettings::decode_bytes(&encoded_on)
+            .expect("valid RCST")
+            .show_resource_warnings
+    );
+
+    settings.show_resource_warnings = false;
+    let encoded_off = settings.encode_bytes();
+    assert!(
+        !GameSettings::decode_bytes(&encoded_off)
+            .expect("valid RCST")
+            .show_resource_warnings
+    );
+
+    // Older settings without trailing show_resource_warnings byte must default to true.
+    let legacy = &encoded_off[..encoded_off.len() - 1];
+    assert!(
+        GameSettings::decode_bytes(legacy)
+            .expect("legacy RCST")
+            .show_resource_warnings
     );
 }
 

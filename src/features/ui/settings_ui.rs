@@ -97,8 +97,8 @@ pub fn settings_controls_rects(width: usize, height: usize) -> [(i32, i32, i32, 
     settings_column_rects(width, height, 24, 5, 6)
 }
 
-pub fn settings_debug_rects(width: usize, height: usize) -> [(i32, i32, i32, i32); 8] {
-    settings_column_rects(width, height, 28, 6, 8)
+pub fn settings_debug_rects(width: usize, height: usize) -> [(i32, i32, i32, i32); 9] {
+    settings_column_rects(width, height, 26, 6, 9)
 }
 
 pub fn settings_option_rects(width: usize, height: usize) -> [(i32, i32, i32, i32); 18] {
@@ -478,7 +478,7 @@ fn build_controls_options(settings: &GameSettings) -> [String; 12] {
     ]
 }
 
-fn build_debug_options(settings: &GameSettings, server_ip: &str, profiler_copied: bool) -> [String; 8] {
+fn build_debug_options(settings: &GameSettings, server_ip: &str, profiler_copied: bool) -> [String; 9] {
     let on_str = t("settings.on");
     let off_str = t("settings.off");
     let status_str = if settings.profiler_server {
@@ -509,6 +509,10 @@ fn build_debug_options(settings: &GameSettings, server_ip: &str, profiler_copied
             &[if settings.minimap_spawn_protection { on_str } else { off_str }],
         ),
         discord_label,
+        t_fmt(
+            "settings.resource_warnings",
+            &[if settings.show_resource_warnings { on_str } else { off_str }],
+        ),
         t("settings.save_and_back").to_string(),
     ]
 }
@@ -583,7 +587,7 @@ pub fn draw_settings_menu(
                 let inner = Rect::new(r.x + 6, r.y + 2, (r.w - 12).max(1), (r.h - 4).max(1));
                 draw_fitted_label(&mut ui, inner, label, pack_color(0.4, 0.9, 0.5));
             } else {
-                draw_option_button(&mut ui, label, rect, hovered_idx == Some(i), i == 7, mouse_pos);
+                draw_option_button(&mut ui, label, rect, hovered_idx == Some(i), i == 8, mouse_pos);
             }
         }
     } else {

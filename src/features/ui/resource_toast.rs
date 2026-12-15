@@ -94,6 +94,16 @@ impl ResourceMonitor {
         }
     }
 
+    /// Releases all active resource warning toasts immediately (e.g. when disabled in settings).
+    pub fn clear(&mut self, toasts: &mut ToastManager) {
+        for kind in [ResourceKind::Gpu, ResourceKind::Ram, ResourceKind::Disk] {
+            if self.active[kind as usize] {
+                self.active[kind as usize] = false;
+                toasts.release_key(kind.key());
+            }
+        }
+    }
+
     /// Evaluates GPU, RAM, and disk usage and updates/releases their keyed toasts in `toasts`.
     pub fn evaluate(
         &mut self,

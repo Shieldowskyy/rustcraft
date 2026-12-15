@@ -183,7 +183,7 @@ pub struct RustCraftApp {
     pub settings_rects: [(i32, i32, i32, i32); 18],
     pub settings_audio_rects: [(i32, i32, i32, i32); 8],
     pub settings_controls_rects: [(i32, i32, i32, i32); 12],
-    pub settings_debug_rects: [(i32, i32, i32, i32); 8],
+    pub settings_debug_rects: [(i32, i32, i32, i32); 9],
     pub settings_skins_rects: [(i32, i32, i32, i32); crate::ui::SKIN_BROWSER_RECT_COUNT],
     pub skin_browser_files: Vec<crate::ui::SkinBrowserEntry>,
     pub skin_browser_page: usize,

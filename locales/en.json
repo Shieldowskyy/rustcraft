@@ -590,6 +590,7 @@
   "world_border.cannot_edit": "You cannot modify blocks outside the world border.",
   "settings.discord_rpc": "DISCORD RICH PRESENCE: {}",
   "settings.discord_rpc_pc_only": "DISCORD RICH PRESENCE (PC ONLY)",
+  "settings.resource_warnings": "RESOURCE WARNING TOASTS: {}",
   "discord.main_menu": "In Main Menu",
   "discord.singleplayer_mode": "Singleplayer • {}",
   "discord.singleplayer_paused": "Singleplayer • Paused",

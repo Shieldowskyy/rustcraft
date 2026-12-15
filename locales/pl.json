@@ -581,6 +581,7 @@
   "world_border.cannot_edit": "Nie możesz modyfikować bloków poza granicą świata.",
   "settings.discord_rpc": "DISCORD RICH PRESENCE: {}",
   "settings.discord_rpc_pc_only": "DISCORD RICH PRESENCE (TYLKO PC)",
+  "settings.resource_warnings": "OSTRZEZENIA O ZASOBACH (GPU/RAM/DYSK): {}",
   "discord.main_menu": "W menu głównym",
   "discord.singleplayer_mode": "Singleplayer • {}",
   "discord.singleplayer_paused": "Singleplayer • Pauza",

@@ -495,6 +495,19 @@ impl RustCraftApp {
                             }
                         }
                         7 => {
+                            self.audio.play_sound(crate::audio::SoundId::UiClick, 0.7, 1.0);
+                            self.settings.show_resource_warnings =
+                                !self.settings.show_resource_warnings;
+                            if !self.settings.show_resource_warnings {
+                                self.resource_monitor.clear(&mut self.toast_manager);
+                            }
+                            crate::log_info!(
+                                "SETTINGS",
+                                "Resource warning toasts toggled to {}",
+                                self.settings.show_resource_warnings
+                            );
+                        }
+                        8 => {
                             if is_click {
                                 self.audio.play_sound(crate::audio::SoundId::UiClick, 0.7, 1.0);
                                 let _ = self.settings.save();

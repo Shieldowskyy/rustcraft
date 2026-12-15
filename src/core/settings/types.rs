@@ -211,6 +211,7 @@ pub struct GameSettings {
     pub entity_lighting: bool,
     pub discord_rich_presence: bool,
     pub portal_fx: bool,
+    pub show_resource_warnings: bool,
 }
 
 impl Default for GameSettings {
@@ -262,6 +263,7 @@ impl Default for GameSettings {
             entity_lighting: true,
             discord_rich_presence: true,
             portal_fx: true,
+            show_resource_warnings: true,
         }
     }
 }

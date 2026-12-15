@@ -89,7 +89,9 @@ impl RustCraftApp {
             }
         }
         self.toast_manager.update(dt);
-        if self.resource_monitor.should_poll(dt) {
+        if !self.settings.show_resource_warnings {
+            self.resource_monitor.clear(&mut self.toast_manager);
+        } else if self.resource_monitor.should_poll(dt) {
             let gpu = crate::platform::resources::query_gpu_vram_usage().or(self.gpu_vram_usage);
             let ram = crate::platform::resources::query_ram_usage().or_else(|| {
                 // Fallback for embedded targets without /proc/meminfo (e.g. PS Vita 180 MB user heap).

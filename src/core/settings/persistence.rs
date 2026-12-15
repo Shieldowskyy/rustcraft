@@ -204,6 +204,8 @@ impl GameSettings {
                 let entity_lighting = bytes.get(invert_scroll_offset + 1).copied().unwrap_or(1) != 0;
                 let discord_rich_presence = bytes.get(invert_scroll_offset + 2).copied().unwrap_or(1) != 0;
                 let portal_fx = bytes.get(invert_scroll_offset + 3).copied().unwrap_or(1) != 0;
+                let show_resource_warnings =
+                    bytes.get(invert_scroll_offset + 4).copied().unwrap_or(1) != 0;
 
         Some(Self {
             language,
@@ -251,6 +253,7 @@ impl GameSettings {
             entity_lighting,
             discord_rich_presence,
             portal_fx,
+            show_resource_warnings,
         })
     }
 
@@ -339,6 +342,7 @@ impl GameSettings {
         bytes.push(u8::from(self.entity_lighting));
         bytes.push(u8::from(self.discord_rich_presence));
         bytes.push(u8::from(self.portal_fx));
+        bytes.push(u8::from(self.show_resource_warnings));
         bytes
     }
 
