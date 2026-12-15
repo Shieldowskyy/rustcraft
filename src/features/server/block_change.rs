@@ -383,7 +383,13 @@ impl ServerCore {
             cause,
             tick,
         };
+        let actor_label = self.block_changes.actor_name(actor_id).to_string();
         self.block_changes.emit(change);
+        self.audit.record_block_change(
+            &change,
+            &actor_label,
+            super::audit::current_unix_secs(),
+        );
         BlockChangeOutcome::Applied(change)
     }
 

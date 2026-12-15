@@ -335,6 +335,7 @@ pub struct ServerCore {
     pub skin_cache: HashMap<[u8; 32], super::skins::CachedServerSkin>,
     pub api: super::api::ServerApiState,
     pub block_changes: super::block_change::BlockChangeBus,
+    pub audit: super::audit::AuditLog,
     pub selections: HashMap<u32, super::commands_region::PlayerSelection>,
     pub scripts: Option<Box<crate::features::scripting::ScriptHost>>,
     pub(super) api_call_depth: u8,
@@ -374,11 +375,20 @@ impl ServerCore {
         };
         let mut worlds = super::worlds::WorldRegistry::new();
         let mut api = super::api::ServerApiState::new();
+        let mut audit = super::audit::AuditLog::new();
         if let WorldPersistence::Directory(dir) = &persistence {
             worlds.add_schematic_dir(dir.join("schematics"));
             if let Ok(raw) = crate::platform::storage::read_file(&dir.join("regions.bin")) {
                 if let Err(err) = api.regions.load_persistent_bytes(&raw) {
                     crate::server_warn!("[SERVER] Failed to decode regions.bin: {}", err);
+                }
+            }
+            if let Ok(raw) = crate::platform::storage::read_file(&dir.join("audit.rcl")) {
+                match super::audit::AuditLog::decode_snapshot(&raw) {
+                    Ok(loaded) => audit = loaded,
+                    Err(err) => {
+                        crate::server_warn!("[SERVER] Failed to decode audit.rcl: {}", err);
+                    }
                 }
             }
         }
@@ -420,6 +430,7 @@ impl ServerCore {
             skin_cache: HashMap::new(),
             api,
             block_changes: super::block_change::BlockChangeBus::new(),
+            audit,
             selections: HashMap::new(),
             scripts: Some(Box::new(crate::features::scripting::ScriptHost::new(
                 script_data_dir,
@@ -503,6 +514,15 @@ impl ServerCore {
                     self.api.regions.encode_persistent_bytes(),
                 ));
                 self.api.regions.dirty = false;
+            }
+        }
+        if self.audit.dirty {
+            if let Some(root) = self.world.persistence.directory_root() {
+                aux_files.push((
+                    root.join("audit.rcl"),
+                    self.audit.encode_snapshot(),
+                ));
+                self.audit.dirty = false;
             }
         }
         if !aux_files.is_empty() {

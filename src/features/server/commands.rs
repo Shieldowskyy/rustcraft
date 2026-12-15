@@ -268,6 +268,7 @@ pub(super) fn execute_command(core: &mut ServerCore, sender_id: Option<u32>, raw
         "script" => cmd_script(core, sender_id, args),
         "world" => super::world_trim::cmd_world(core, sender_id, args),
         "rg" | "region" => super::commands_region::cmd_region(core, sender_id, args),
+        "co" | "coreprotect" => super::audit::cmd_coreprotect(core, sender_id, args),
         "stop" | "exit" | "quit" => {
             core.send_system(sender_id, "Initiating server shutdown...");
             core.emit(ServerOutgoing::RequestShutdown);

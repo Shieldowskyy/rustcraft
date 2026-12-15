@@ -2,6 +2,7 @@
 //! Nie zawiera zależności TCP ani platformowego kodu `#[cfg]`.
 
 pub mod api;
+pub mod audit;
 mod bans;
 mod block_change;
 #[cfg(test)]
@@ -86,6 +87,7 @@ pub use api::{
     ServerApiState, ServerEvent, ServerTickEvent, TeamDef, TeamManager, UiStateManager,
     MAX_SCRIPT_DEPTH,
 };
+pub use audit::{AuditCause, AuditFilter, AuditLog, AuditRecord, RollbackAction, RollbackSummary};
 pub use bans::{ensure_default_player_list_files, BanStore};
 pub use block_change::{
     ActorId, BlockActor, BlockChange, BlockChangeBus, BlockChangeOutcome, BulkBlockChange,
