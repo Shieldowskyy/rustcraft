@@ -3,6 +3,7 @@
 
 mod gestures;
 mod ops;
+mod sort;
 
 #[cfg(test)]
 mod tests;
@@ -11,6 +12,7 @@ pub use gestures::{
     gather_matching_into_held, DoubleClickTracker, DragKind, SlotDragState,
     DOUBLE_CLICK_WINDOW_SECS,
 };
+pub use sort::{item_sort_category, sort_slots, SortMode};
 
 use crate::features::blocks::BlockId;
 

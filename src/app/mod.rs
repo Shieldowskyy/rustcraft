@@ -220,6 +220,7 @@ pub struct RustCraftApp {
     pub fps_display: u32,
     pub frozen_frame: Option<Vec<u32>>,
     pub container_gestures: containers::ContainerGestureState,
+    pub sort_mode: crate::features::player::SortMode,
     pub profiler_frame_count: u64,
     pub profiler_copied_timer: f32,
     pub telemetry_timer: f32,

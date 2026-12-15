@@ -1,7 +1,7 @@
 //! Interakcja z ekranem handlu z osadnikiem (`VillagerTrade`) w `RustCraftApp`.
 
 use crate::core::controls::Action;
-use crate::features::player::VillagerProfession;
+use crate::features::player::{sort_slots, GameMode, VillagerProfession};
 use crate::features::ui::{draw_villager_trade_ui, VillagerTradeLayout, VillagerTradeSlotTarget};
 
 use crate::app::{AppOutput, GameState, InputState, RustCraftApp};
@@ -77,6 +77,28 @@ impl RustCraftApp {
             || (input.key_enter && !self.prev_enter_down);
         let mut executed_trade = false;
 
+        if self.player.gamemode != GameMode::Creative
+            && input.mouse_middle
+            && !self.prev_middle_down
+        {
+            if let Some((mx, my)) = mouse_pos {
+                if matches!(
+                    layout.find_target_at(mx as i32, my as i32, trade_count),
+                    Some(VillagerTradeSlotTarget::Main(_) | VillagerTradeSlotTarget::SortPlayer)
+                ) {
+                    let changed = sort_slots(&mut self.player.inventory.main, self.sort_mode);
+                    if changed {
+                        self.send_session_inventory_layout_preserving_grid();
+                    }
+                    self.audio.play_sound(
+                        crate::audio::SoundId::UiClick,
+                        0.7,
+                        if changed { 1.15 } else { 0.9 },
+                    );
+                }
+            }
+        }
+
         if mouse_click || click_right {
             if let Some((mx, my)) = mouse_pos {
                 if mouse_click {
@@ -90,6 +112,18 @@ impl RustCraftApp {
                             VillagerTradeSlotTarget::TradeButton => {
                                 executed_trade = true;
                             }
+                            VillagerTradeSlotTarget::SortPlayer => {
+                                let changed =
+                                    sort_slots(&mut self.player.inventory.main, self.sort_mode);
+                                if changed {
+                                    self.send_session_inventory_layout_preserving_grid();
+                                }
+                                self.audio.play_sound(
+                                    crate::audio::SoundId::UiClick,
+                                    0.7,
+                                    if changed { 1.15 } else { 0.9 },
+                                );
+                            }
                             _ => {}
                         }
                     } else if self.player.inventory.held_item.is_some()
@@ -97,11 +131,21 @@ impl RustCraftApp {
                     {
                         self.drop_held_cursor_item(true, true);
                     }
-                } else if click_right
-                    && self.player.inventory.held_item.is_some()
-                    && !layout.panel_rect().contains_point(mx as i32, my as i32)
-                {
-                    self.drop_held_cursor_item(false, true);
+                } else if click_right {
+                    if layout.find_target_at(mx as i32, my as i32, trade_count)
+                        == Some(VillagerTradeSlotTarget::SortPlayer)
+                    {
+                        self.sort_mode = self.sort_mode.next();
+                        if sort_slots(&mut self.player.inventory.main, self.sort_mode) {
+                            self.send_session_inventory_layout_preserving_grid();
+                        }
+                        self.audio
+                            .play_sound(crate::audio::SoundId::UiClick, 0.7, 1.15);
+                    } else if self.player.inventory.held_item.is_some()
+                        && !layout.panel_rect().contains_point(mx as i32, my as i32)
+                    {
+                        self.drop_held_cursor_item(false, true);
+                    }
                 }
             }
         } else if gp_confirm {
@@ -112,6 +156,17 @@ impl RustCraftApp {
                     selected_trade = idx;
                     self.audio
                         .play_sound(crate::audio::SoundId::UiClick, 0.6, 1.1);
+                }
+                Some(VillagerTradeSlotTarget::SortPlayer) => {
+                    let changed = sort_slots(&mut self.player.inventory.main, self.sort_mode);
+                    if changed {
+                        self.send_session_inventory_layout_preserving_grid();
+                    }
+                    self.audio.play_sound(
+                        crate::audio::SoundId::UiClick,
+                        0.7,
+                        if changed { 1.15 } else { 0.9 },
+                    );
                 }
                 _ => {
                     executed_trade = true;
@@ -178,6 +233,8 @@ impl RustCraftApp {
             selected_trade,
             &self.player,
             mouse_pos,
+            self.sort_mode,
+            self.is_gamepad_active,
         );
     }
 }

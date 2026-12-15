@@ -23,6 +23,7 @@ pub enum InventorySlotTarget {
     RecipeBookFilterToggle,
     RecipeEntry(usize),
     Trash,
+    SortBackpack,
 }
 
 pub const CREATIVE_TABS: [&str; 6] = [
@@ -230,6 +231,16 @@ impl InventoryLayout {
     }
 
     #[inline]
+    pub const fn sort_backpack_rect(&self, is_creative_inv_tab: bool) -> Rect {
+        let y = if is_creative_inv_tab {
+            self.start_y + 144
+        } else {
+            self.start_y + 160
+        };
+        Rect::new(self.start_x + 416, y, 24, 20)
+    }
+
+    #[inline]
     pub const fn creative_search_rect(&self) -> Rect {
         Rect::new(self.start_x + 216, self.start_y + 10, 182, 20)
     }
@@ -331,6 +342,9 @@ impl InventoryLayout {
                 if self.trash_rect(276).contains_point(px, py) {
                     return Some(InventorySlotTarget::Trash);
                 }
+                if self.sort_backpack_rect(true).contains_point(px, py) {
+                    return Some(InventorySlotTarget::SortBackpack);
+                }
                 if let Some(i) = self.armor_grid(22, 36).hit_test(px, py) {
                     return Some(InventorySlotTarget::Armor(i));
                 }
@@ -355,6 +369,9 @@ impl InventoryLayout {
         }
         if let Some(slot) = self.main_grid(160).hit_test(px, py) {
             return Some(InventorySlotTarget::Main(slot));
+        }
+        if self.sort_backpack_rect(false).contains_point(px, py) {
+            return Some(InventorySlotTarget::SortBackpack);
         }
 
         if self.crafting_table_open {

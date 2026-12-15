@@ -1,6 +1,7 @@
 //! Układ slotów oraz renderowanie okien skrzyni (`ChestData`) i pieca (`FurnaceData`).
 
-use crate::features::player::{ItemStack, Player};
+use crate::features::player::{ItemStack, Player, SortMode};
+use crate::features::ui::draw::pack_color;
 use crate::features::ui::inventory::draw_item_icon;
 use crate::features::ui::widgets::{Grid, Rect, UiCanvas};
 use crate::features::world::{ChestData, FurnaceData, SMELT_DURATION};
@@ -31,6 +32,8 @@ pub enum ChestSlotTarget {
     Chest(usize),
     Main(usize),
     Hotbar(usize),
+    SortChest,
+    SortPlayer,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -40,6 +43,7 @@ pub enum FurnaceSlotTarget {
     Output,
     Main(usize),
     Hotbar(usize),
+    SortPlayer,
 }
 
 pub struct ChestLayout {
@@ -83,7 +87,23 @@ impl ChestLayout {
         centered_slot_grid(self.start_x, 420, self.start_y + 325, 10, 1)
     }
 
+    #[inline]
+    pub const fn chest_sort_rect(&self) -> Rect {
+        Rect::new(self.start_x + 362, self.start_y + 8, 22, 18)
+    }
+
+    #[inline]
+    pub const fn player_sort_rect(&self) -> Rect {
+        Rect::new(self.start_x + 366, self.start_y + 161, 22, 18)
+    }
+
     pub fn find_slot_at(&self, mx: i32, my: i32) -> Option<ChestSlotTarget> {
+        if self.chest_sort_rect().contains_point(mx, my) {
+            return Some(ChestSlotTarget::SortChest);
+        }
+        if self.player_sort_rect().contains_point(mx, my) {
+            return Some(ChestSlotTarget::SortPlayer);
+        }
         if let Some(idx) = self.chest_grid().hit_test(mx, my) {
             return Some(ChestSlotTarget::Chest(idx));
         }
@@ -148,7 +168,15 @@ impl FurnaceLayout {
         centered_slot_grid(self.start_x, 420, self.start_y + 325, 10, 1)
     }
 
+    #[inline]
+    pub const fn player_sort_rect(&self) -> Rect {
+        Rect::new(self.start_x + 366, self.start_y + 161, 22, 18)
+    }
+
     pub fn find_slot_at(&self, mx: i32, my: i32) -> Option<FurnaceSlotTarget> {
+        if self.player_sort_rect().contains_point(mx, my) {
+            return Some(FurnaceSlotTarget::SortPlayer);
+        }
         if self.input_rect().contains_point(mx, my) {
             return Some(FurnaceSlotTarget::Input);
         }
@@ -250,10 +278,50 @@ fn draw_close_button(ui: &mut UiCanvas<'_>, rect: Rect) {
     ui.text("X", rect.x + 7, rect.y + 5, 1, 1, 0xFFFFFF);
 }
 
+/// Renders a compact beveled sort icon button (descending bars + downward arrow) with mode accent.
+pub fn draw_sort_button(ui: &mut UiCanvas<'_>, rect: Rect, is_hovered: bool, mode: SortMode) {
+    let (bg, hi, lo, glyph) = if is_hovered {
+        (
+            pack_color(0.32, 0.30, 0.20),
+            pack_color(1.0, 0.88, 0.32),
+            pack_color(0.14, 0.12, 0.08),
+            pack_color(1.0, 0.95, 0.45),
+        )
+    } else {
+        (
+            pack_color(0.18, 0.19, 0.23),
+            pack_color(0.42, 0.44, 0.50),
+            pack_color(0.08, 0.09, 0.11),
+            pack_color(0.86, 0.88, 0.92),
+        )
+    };
+    let arrow_accent = match mode {
+        SortMode::Category => pack_color(1.0, 0.84, 0.30),
+        SortMode::Name => pack_color(0.45, 0.85, 1.0),
+        SortMode::Count => pack_color(0.45, 0.92, 0.55),
+    };
+
+    ui.fill(rect, bg);
+    ui.bevel_border(rect, 1, hi, lo);
+
+    let ox = rect.x + (rect.w - 14) / 2;
+    let oy = rect.y + (rect.h - 10) / 2;
+    // Three descending horizontal bars (sorted list icon)
+    ui.fill(Rect::new(ox, oy + 1, 7, 2), glyph);
+    ui.fill(Rect::new(ox, oy + 4, 5, 2), glyph);
+    ui.fill(Rect::new(ox, oy + 7, 3, 2), glyph);
+    // Downward sort arrow with mode color accent
+    ui.fill(Rect::new(ox + 10, oy + 1, 2, 5), arrow_accent);
+    ui.fill(Rect::new(ox + 8, oy + 6, 6, 1), arrow_accent);
+    ui.fill(Rect::new(ox + 9, oy + 7, 4, 1), arrow_accent);
+    ui.fill(Rect::new(ox + 10, oy + 8, 2, 1), arrow_accent);
+}
+
 pub(super) fn draw_container_cursor_and_tooltip(
     ui: &mut UiCanvas<'_>,
     held_item: Option<ItemStack>,
     hovered_item: Option<ItemStack>,
+    hovered_label: Option<&str>,
     cursor_pos: Option<(f32, f32)>,
 ) {
     let Some((mx, my)) = cursor_pos else {
@@ -277,10 +345,9 @@ pub(super) fn draw_container_cursor_and_tooltip(
             let ty = hy + SLOT_SIZE - 14;
             ui.text_white(&count_str, tx, ty, 1, 1);
         }
-    } else if let Some(item) = hovered_item {
-        let text = item.block.display_name();
+    } else if let Some(text) = hovered_label.or_else(|| hovered_item.map(|item| item.block.display_name())) {
         let tw = text.len() as i32 * 8 + 12;
-        let tx = (mx as i32 + 12).min(ui.width as i32 - tw - 4);
+        let tx = (mx as i32 + 12).clamp(4, (ui.width as i32 - tw - 4).max(4));
         let ty = (my as i32 - 24).max(4);
         ui.fill(Rect::new(tx, ty, tw, 20), pack_rgb(20, 20, 26));
         ui.fill(Rect::new(tx, ty, tw, 1), pack_rgb(80, 80, 100));
@@ -295,6 +362,8 @@ pub fn draw_chest_ui(
     chest: &ChestData,
     player: &Player,
     cursor_pos: Option<(f32, f32)>,
+    sort_mode: SortMode,
+    is_gamepad_active: bool,
 ) {
     let layout = ChestLayout::new(fb_w, fb_h);
     let hovered = cursor_pos.and_then(|(mx, my)| layout.find_slot_at(mx as i32, my as i32));
@@ -302,6 +371,18 @@ pub fn draw_chest_ui(
     let mut ui = UiCanvas::new(framebuffer, fb_w, fb_h);
     draw_container_window(&mut ui, Rect::new(layout.start_x, layout.start_y, 420, 380));
     draw_close_button(&mut ui, layout.close_rect());
+    draw_sort_button(
+        &mut ui,
+        layout.chest_sort_rect(),
+        hovered == Some(ChestSlotTarget::SortChest),
+        sort_mode,
+    );
+    draw_sort_button(
+        &mut ui,
+        layout.player_sort_rect(),
+        hovered == Some(ChestSlotTarget::SortPlayer),
+        sort_mode,
+    );
 
     ui.text(
         "Skrzynia",
@@ -356,11 +437,18 @@ pub fn draw_chest_ui(
         ChestSlotTarget::Chest(i) => chest.items[i],
         ChestSlotTarget::Main(i) => player.inventory.main[i],
         ChestSlotTarget::Hotbar(i) => player.inventory.hotbar[i],
+        ChestSlotTarget::SortChest | ChestSlotTarget::SortPlayer => None,
     });
+    let sort_tip = matches!(
+        hovered,
+        Some(ChestSlotTarget::SortChest | ChestSlotTarget::SortPlayer)
+    )
+    .then(|| sort_mode.tooltip(is_gamepad_active));
     draw_container_cursor_and_tooltip(
         &mut ui,
         player.inventory.held_item,
         hovered_item,
+        sort_tip.as_deref(),
         cursor_pos,
     );
 }
@@ -372,6 +460,8 @@ pub fn draw_furnace_ui(
     furnace: &FurnaceData,
     player: &Player,
     cursor_pos: Option<(f32, f32)>,
+    sort_mode: SortMode,
+    is_gamepad_active: bool,
 ) {
     let layout = FurnaceLayout::new(fb_w, fb_h);
     let hovered = cursor_pos.and_then(|(mx, my)| layout.find_slot_at(mx as i32, my as i32));
@@ -379,6 +469,12 @@ pub fn draw_furnace_ui(
     let mut ui = UiCanvas::new(framebuffer, fb_w, fb_h);
     draw_container_window(&mut ui, Rect::new(layout.start_x, layout.start_y, 420, 380));
     draw_close_button(&mut ui, layout.close_rect());
+    draw_sort_button(
+        &mut ui,
+        layout.player_sort_rect(),
+        hovered == Some(FurnaceSlotTarget::SortPlayer),
+        sort_mode,
+    );
 
     ui.text(
         "Piec",
@@ -522,11 +618,15 @@ pub fn draw_furnace_ui(
         FurnaceSlotTarget::Output => furnace.output,
         FurnaceSlotTarget::Main(i) => player.inventory.main[i],
         FurnaceSlotTarget::Hotbar(i) => player.inventory.hotbar[i],
+        FurnaceSlotTarget::SortPlayer => None,
     });
+    let sort_tip = (hovered == Some(FurnaceSlotTarget::SortPlayer))
+        .then(|| sort_mode.tooltip(is_gamepad_active));
     draw_container_cursor_and_tooltip(
         &mut ui,
         player.inventory.held_item,
         hovered_item,
+        sort_tip.as_deref(),
         cursor_pos,
     );
 }
@@ -618,6 +718,7 @@ mod tests {
                 &mut ui,
                 Some(ItemStack::new(block, 1)),
                 None,
+                None,
                 Some((mx, my)),
             );
         }
@@ -631,5 +732,25 @@ mod tests {
         draw_item_icon(&mut expected_fb, w, h, block, ix, iy, icon_size);
 
         assert_eq!(cursor_fb, expected_fb);
+    }
+
+    #[test]
+    fn sort_buttons_hit_test_cleanly_without_overlapping_close_or_slots() {
+        let chest = ChestLayout::new(1280, 720);
+        let cs = chest.chest_sort_rect();
+        let ps = chest.player_sort_rect();
+        assert_eq!(chest.find_slot_at(cs.center_x(), cs.center_y()), Some(ChestSlotTarget::SortChest));
+        assert_eq!(chest.find_slot_at(ps.center_x(), ps.center_y()), Some(ChestSlotTarget::SortPlayer));
+        assert!(!chest.close_hit_test(cs.center_x(), cs.center_y()));
+        assert!(chest.chest_grid().hit_test(cs.center_x(), cs.center_y()).is_none());
+        assert!(chest.main_grid().hit_test(ps.center_x(), ps.center_y()).is_none());
+
+        let furnace = FurnaceLayout::new(1280, 720);
+        let fp = furnace.player_sort_rect();
+        assert_eq!(
+            furnace.find_slot_at(fp.center_x(), fp.center_y()),
+            Some(FurnaceSlotTarget::SortPlayer)
+        );
+        assert!(furnace.main_grid().hit_test(fp.center_x(), fp.center_y()).is_none());
     }
 }

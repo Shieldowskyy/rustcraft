@@ -405,6 +405,7 @@ impl Renderer {
         item_metas: &std::collections::HashMap<u32, crate::features::net::protocol::ItemMetaEntry>,
         local_skin: Option<&crate::features::player::RustcraftSkin>,
         skin_slim: bool,
+        sort_mode: crate::features::player::SortMode,
     ) {
         crate::ui::draw_inventory_screen_full(
             &mut self.color_buffer,
@@ -427,6 +428,7 @@ impl Renderer {
             item_metas,
             local_skin,
             skin_slim,
+            sort_mode,
         );
     }
 

@@ -2,14 +2,14 @@
 
 use crate::features::blocks::BlockId;
 use crate::features::player::{
-    Player, TradeOffer, VillagerProfession, count_item_in_player,
+    Player, SortMode, TradeOffer, VillagerProfession, count_item_in_player,
 };
 use crate::features::ui::inventory::draw_item_icon;
 use crate::features::ui::widgets::{Grid, Rect, UiCanvas};
 
 use super::chest_furnace::{
     SLOT_SIZE, centered_slot_grid, draw_container_cursor_and_tooltip,
-    draw_player_inventory_grids, draw_slot, pack_rgb,
+    draw_player_inventory_grids, draw_slot, draw_sort_button, pack_rgb,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -18,6 +18,7 @@ pub enum VillagerTradeSlotTarget {
     TradeButton,
     Main(usize),
     Hotbar(usize),
+    SortPlayer,
 }
 
 pub struct VillagerTradeLayout {
@@ -56,7 +57,15 @@ impl VillagerTradeLayout {
         centered_slot_grid(self.start_x, self.panel_w, self.start_y + 335, 10, 1)
     }
 
+    #[inline]
+    pub const fn player_sort_rect(&self) -> Rect {
+        Rect::new(self.start_x + 158, self.start_y + 170, 22, 18)
+    }
+
     pub fn find_target_at(&self, mx: i32, my: i32, trade_count: usize) -> Option<VillagerTradeSlotTarget> {
+        if self.player_sort_rect().contains_point(mx, my) {
+            return Some(VillagerTradeSlotTarget::SortPlayer);
+        }
         let offers_grid = Grid::new(self.start_x + 16, self.start_y + 40, 1, trade_count.min(4), 180, 32, 180, 36);
         if let Some(i) = offers_grid.hit_test(mx, my) {
             return Some(VillagerTradeSlotTarget::TradeOption(i));
@@ -77,6 +86,7 @@ impl VillagerTradeLayout {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn draw_villager_trade_ui(
     framebuffer: &mut [u32],
     fb_w: usize,
@@ -86,6 +96,8 @@ pub fn draw_villager_trade_ui(
     selected_trade: usize,
     player: &Player,
     cursor_pos: Option<(f32, f32)>,
+    sort_mode: SortMode,
+    is_gamepad_active: bool,
 ) {
     let layout = VillagerTradeLayout::new(fb_w, fb_h);
     let hovered = cursor_pos.and_then(|(mx, my)| layout.find_target_at(mx as i32, my as i32, trades.len()));
@@ -208,6 +220,12 @@ pub fn draw_villager_trade_ui(
     }
 
     ui.text("Ekwipunek gracza", layout.start_x + 18, layout.start_y + 175, 1, 1, 0xDDDDDD);
+    draw_sort_button(
+        &mut ui,
+        layout.player_sort_rect(),
+        hovered == Some(VillagerTradeSlotTarget::SortPlayer),
+        sort_mode,
+    );
 
     let hovered_main = match hovered {
         Some(VillagerTradeSlotTarget::Main(i)) => Some(i),
@@ -224,5 +242,13 @@ pub fn draw_villager_trade_ui(
         VillagerTradeSlotTarget::Hotbar(i) => player.inventory.hotbar[i],
         _ => None,
     });
-    draw_container_cursor_and_tooltip(&mut ui, player.inventory.held_item, hovered_item, cursor_pos);
+    let sort_tip = (hovered == Some(VillagerTradeSlotTarget::SortPlayer))
+        .then(|| sort_mode.tooltip(is_gamepad_active));
+    draw_container_cursor_and_tooltip(
+        &mut ui,
+        player.inventory.held_item,
+        hovered_item,
+        sort_tip.as_deref(),
+        cursor_pos,
+    );
 }

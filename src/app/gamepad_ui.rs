@@ -197,6 +197,8 @@ impl RustCraftApp {
             GameState::Inventory => self.collect_inventory_snap_points(&mut targets),
             GameState::Chest { .. } => {
                 let layout = ChestLayout::new(self.width, self.height);
+                push_rect_center(&mut targets, layout.chest_sort_rect());
+                push_rect_center(&mut targets, layout.player_sort_rect());
                 push_grid_centers(&mut targets, layout.chest_grid(), 27);
                 push_grid_centers(&mut targets, layout.main_grid(), 27);
                 push_grid_centers(&mut targets, layout.hotbar_grid(), 10);
@@ -206,6 +208,7 @@ impl RustCraftApp {
                 push_rect_center(&mut targets, layout.input_rect());
                 push_rect_center(&mut targets, layout.fuel_rect());
                 push_rect_center(&mut targets, layout.output_rect());
+                push_rect_center(&mut targets, layout.player_sort_rect());
                 push_grid_centers(&mut targets, layout.main_grid(), 27);
                 push_grid_centers(&mut targets, layout.hotbar_grid(), 10);
             }
@@ -304,6 +307,7 @@ impl RustCraftApp {
                 push_grid_centers(targets, layout.crafting_2x2_grid(42), 4);
                 push_rect_center(targets, Rect::new(layout.start_x + 350, layout.start_y + 60, 42, 42));
                 push_grid_centers(targets, layout.main_grid(144), 27);
+                push_rect_center(targets, layout.sort_backpack_rect(true));
                 push_grid_centers(targets, layout.hotbar_grid(276), 10);
                 push_rect_center(targets, layout.trash_rect(276));
             }
@@ -312,6 +316,7 @@ impl RustCraftApp {
 
         push_grid_centers(targets, layout.hotbar_grid(295), 10);
         push_grid_centers(targets, layout.main_grid(160), 27);
+        push_rect_center(targets, layout.sort_backpack_rect(false));
         push_rect_center(targets, layout.recipe_book_toggle_rect());
         if self.crafting_table_open {
             push_grid_centers(targets, layout.crafting_3x3_grid(), 9);

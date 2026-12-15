@@ -406,6 +406,7 @@ impl RustCraftApp {
             fps_display: 60,
             frozen_frame: None,
             container_gestures: crate::app::containers::ContainerGestureState::new(),
+            sort_mode: crate::features::player::SortMode::default(),
             profiler_frame_count: 0,
             profiler_copied_timer: 0.0,
             telemetry_timer: 0.0,

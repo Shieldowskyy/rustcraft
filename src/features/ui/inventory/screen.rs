@@ -5,7 +5,8 @@ use std::collections::HashMap;
 use crate::core::i18n::{current_language, Language};
 use crate::features::blocks::BlockId;
 use crate::features::net::protocol::ItemMetaEntry;
-use crate::features::player::{GameMode, ItemStack, Player, RecipeBook};
+use crate::features::player::{GameMode, ItemStack, Player, RecipeBook, SortMode};
+use crate::features::ui::container_ui::draw_sort_button;
 use crate::features::ui::draw::{draw_cursor_pointer, fill_rect, pack_color};
 use crate::features::ui::widgets::{Grid, Rect, UiCanvas};
 
@@ -294,6 +295,7 @@ fn draw_creative_screen(
     is_gamepad_active: bool,
     local_skin: Option<&RustcraftSkin>,
     skin_slim: bool,
+    sort_mode: SortMode,
 ) {
     let start_x = layout.start_x;
     let start_y = layout.start_y;
@@ -525,6 +527,12 @@ fn draw_creative_screen(
         ui.inset_panel(Rect::new(start_x + 14, start_y + 140, 436, 126), pack_color(0.10, 0.10, 0.12), 0.85);
         ui.text("Backpack", start_x + 22, start_y + 132, 1, 1, pack_color(0.75, 0.75, 0.75));
         draw_backpack_slots(ui, layout.main_grid(144), player, hovered_slot);
+        draw_sort_button(
+            ui,
+            layout.sort_backpack_rect(true),
+            hovered_slot == Some(InventorySlotTarget::SortBackpack),
+            sort_mode,
+        );
 
         ui.inset_panel(Rect::new(start_x + 10, start_y + 270, 444, 52), pack_color(0.10, 0.10, 0.12), 0.85);
         ui.text("Hotbar", start_x + 16, start_y + 264, 1, 1, pack_color(0.85, 0.85, 0.4));
@@ -624,6 +632,7 @@ pub fn draw_inventory_screen_with_meta(
         item_metas,
         local_skin,
         skin_slim,
+        SortMode::Category,
     );
 }
 
@@ -649,6 +658,7 @@ pub fn draw_inventory_screen_full(
     item_metas: &HashMap<u32, ItemMetaEntry>,
     local_skin: Option<&RustcraftSkin>,
     skin_slim: bool,
+    sort_mode: SortMode,
 ) {
     let mut ui = UiCanvas::new(buffer, width, height);
     ui.backdrop(None, pack_color(0.0, 0.0, 0.0), 0.55);
@@ -670,6 +680,7 @@ pub fn draw_inventory_screen_full(
             is_gamepad_active,
             local_skin,
             skin_slim,
+            sort_mode,
         );
     } else {
         let win_rect = Rect::new(start_x - 8, start_y, 480, 360);
@@ -796,6 +807,12 @@ pub fn draw_inventory_screen_full(
         ui.inset_panel(Rect::new(start_x + 14, start_y + 144, 436, 134), pack_color(0.10, 0.10, 0.12), 0.85);
         ui.text("BACKPACK", start_x + 22, start_y + 146, 1, 1, pack_color(0.75, 0.75, 0.80));
         draw_backpack_slots(&mut ui, layout.main_grid(160), player, hovered_slot);
+        draw_sort_button(
+            &mut ui,
+            layout.sort_backpack_rect(false),
+            hovered_slot == Some(InventorySlotTarget::SortBackpack),
+            sort_mode,
+        );
 
         ui.inset_panel(Rect::new(start_x + 10, start_y + 282, 444, 52), pack_color(0.10, 0.10, 0.12), 0.85);
         ui.text("QUICK ACCESS HOTBAR", start_x + 16, start_y + 284, 1, 1, pack_color(0.85, 0.85, 0.40));
@@ -879,6 +896,9 @@ pub fn draw_inventory_screen_full(
                 "TRASH (LMB: Delete held item | Shift+LMB: Clear hotbar)"
             };
             Some(HoveredTip::Plain(tip.to_string(), 1))
+        }
+        InventorySlotTarget::SortBackpack => {
+            Some(HoveredTip::Plain(sort_mode.tooltip(is_gamepad_active), 1))
         }
     });
 

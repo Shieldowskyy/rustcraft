@@ -3,7 +3,7 @@
 use crate::core::controls::Action;
 use crate::core::math::IVec3;
 use crate::features::blocks::BlockId;
-use crate::features::player::{DragKind, GameMode, Inventory, ItemStack};
+use crate::features::player::{sort_slots, DragKind, GameMode, Inventory, ItemStack};
 use crate::features::ui::{
     draw_chest_ui, draw_furnace_ui, ChestLayout, ChestSlotTarget, FurnaceLayout, FurnaceSlotTarget,
 };
@@ -16,11 +16,12 @@ use super::gestures::{
 };
 use crate::app::{AppOutput, GameState, InputState, RustCraftApp};
 
-fn chest_target_to_key(target: ChestSlotTarget) -> ContainerSlotKey {
+fn chest_target_to_key(target: ChestSlotTarget) -> Option<ContainerSlotKey> {
     match target {
-        ChestSlotTarget::Chest(i) => ContainerSlotKey::Chest(i),
-        ChestSlotTarget::Main(i) => ContainerSlotKey::Main(i),
-        ChestSlotTarget::Hotbar(i) => ContainerSlotKey::Hotbar(i),
+        ChestSlotTarget::Chest(i) => Some(ContainerSlotKey::Chest(i)),
+        ChestSlotTarget::Main(i) => Some(ContainerSlotKey::Main(i)),
+        ChestSlotTarget::Hotbar(i) => Some(ContainerSlotKey::Hotbar(i)),
+        ChestSlotTarget::SortChest | ChestSlotTarget::SortPlayer => None,
     }
 }
 
@@ -51,7 +52,7 @@ fn furnace_target_to_key(target: FurnaceSlotTarget) -> Option<ContainerSlotKey> 
     match target {
         FurnaceSlotTarget::Input => Some(ContainerSlotKey::FurnaceInput),
         FurnaceSlotTarget::Fuel => Some(ContainerSlotKey::FurnaceFuel),
-        FurnaceSlotTarget::Output => None,
+        FurnaceSlotTarget::Output | FurnaceSlotTarget::SortPlayer => None,
         FurnaceSlotTarget::Main(i) => Some(ContainerSlotKey::Main(i)),
         FurnaceSlotTarget::Hotbar(i) => Some(ContainerSlotKey::Hotbar(i)),
     }
@@ -157,6 +158,7 @@ impl RustCraftApp {
                     shift_held,
                 );
             }
+            ChestSlotTarget::SortChest | ChestSlotTarget::SortPlayer => {}
         }
     }
 
@@ -276,6 +278,7 @@ impl RustCraftApp {
                     Inventory::handle_slot_right_click(&mut inv.hotbar[idx], &mut inv.held_item);
                 }
             }
+            FurnaceSlotTarget::SortPlayer => {}
         }
         smelted
     }
@@ -334,9 +337,8 @@ impl RustCraftApp {
             if self.controls.is_just_pressed(Action::DropItem) {
                 if self.player.inventory.held_item.is_some() {
                     pending_cursor_drop_all = Some(input.key_ctrl);
-                } else if let Some(target) = hovered_target {
+                } else if let Some(key) = hovered_target.and_then(chest_target_to_key) {
                     let chest = self.world.get_or_create_chest(pos);
-                    let key = chest_target_to_key(target);
                     if let Some((slot, held)) =
                         chest_slot_and_held_mut(chest, &mut self.player.inventory, key)
                     {
@@ -378,9 +380,10 @@ impl RustCraftApp {
                                 &mut self.player.inventory.hotbar[idx],
                                 &mut self.player.inventory.offhand,
                             );
+                            container_dirty = true;
                         }
+                        ChestSlotTarget::SortChest | ChestSlotTarget::SortPlayer => {}
                     }
-                    container_dirty = true;
                 }
             }
 
@@ -394,18 +397,21 @@ impl RustCraftApp {
                                     &mut chest.items[idx],
                                     &mut self.player.inventory.hotbar[i],
                                 );
+                                container_dirty = true;
                             }
                             ChestSlotTarget::Main(idx) => {
                                 std::mem::swap(
                                     &mut self.player.inventory.main[idx],
                                     &mut self.player.inventory.hotbar[i],
                                 );
+                                container_dirty = true;
                             }
                             ChestSlotTarget::Hotbar(idx) => {
                                 self.player.inventory.hotbar.swap(i, idx);
+                                container_dirty = true;
                             }
+                            ChestSlotTarget::SortChest | ChestSlotTarget::SortPlayer => {}
                         }
-                        container_dirty = true;
                     }
                 }
             }
@@ -427,8 +433,7 @@ impl RustCraftApp {
         }
         if synced && self.player.gamemode == GameMode::Creative && input.mouse_middle {
             let middle_just = !self.prev_middle_down;
-            if let Some(target) = hovered_target {
-                let key = chest_target_to_key(target);
+            if let Some(key) = hovered_target.and_then(chest_target_to_key) {
                 let chest = self.world.get_or_create_chest(pos);
                 if middle_just && self.player.inventory.held_item.is_none() {
                     if let Some((slot, held)) =
@@ -451,6 +456,37 @@ impl RustCraftApp {
                     }
                 }
             }
+        } else if synced
+            && self.player.gamemode != GameMode::Creative
+            && input.mouse_middle
+            && !self.prev_middle_down
+        {
+            match hovered_target {
+                Some(ChestSlotTarget::Chest(_) | ChestSlotTarget::SortChest) => {
+                    let chest = self.world.get_or_create_chest(pos);
+                    let changed = sort_slots(&mut chest.items, self.sort_mode);
+                    if changed {
+                        container_dirty = true;
+                    }
+                    self.audio.play_sound(
+                        crate::audio::SoundId::UiClick,
+                        0.7,
+                        if changed { 1.15 } else { 0.9 },
+                    );
+                }
+                Some(ChestSlotTarget::Main(_) | ChestSlotTarget::SortPlayer) => {
+                    let changed = sort_slots(&mut self.player.inventory.main, self.sort_mode);
+                    if changed {
+                        container_dirty = true;
+                    }
+                    self.audio.play_sound(
+                        crate::audio::SoundId::UiClick,
+                        0.7,
+                        if changed { 1.15 } else { 0.9 },
+                    );
+                }
+                _ => {}
+            }
         }
 
         // PPM / PPM-drag.
@@ -458,8 +494,29 @@ impl RustCraftApp {
             self.container_gestures.drag.clear();
         }
         if synced && is_right_active {
-            if let Some(target) = hovered_target {
-                let key = chest_target_to_key(target);
+            if click_right
+                && matches!(
+                    hovered_target,
+                    Some(ChestSlotTarget::SortChest | ChestSlotTarget::SortPlayer)
+                )
+            {
+                self.sort_mode = self.sort_mode.next();
+                let changed = match hovered_target {
+                    Some(ChestSlotTarget::SortChest) => {
+                        let chest = self.world.get_or_create_chest(pos);
+                        sort_slots(&mut chest.items, self.sort_mode)
+                    }
+                    Some(ChestSlotTarget::SortPlayer) => {
+                        sort_slots(&mut self.player.inventory.main, self.sort_mode)
+                    }
+                    _ => false,
+                };
+                if changed {
+                    container_dirty = true;
+                }
+                self.audio
+                    .play_sound(crate::audio::SoundId::UiClick, 0.7, 1.15);
+            } else if let Some(key) = hovered_target.and_then(chest_target_to_key) {
                 let chest = self.world.get_or_create_chest(pos);
                 if let Some((slot, held)) =
                     chest_slot_and_held_mut(chest, &mut self.player.inventory, key)
@@ -507,8 +564,7 @@ impl RustCraftApp {
             && left_down
             && self.container_gestures.drag.kind() == Some(DragKind::LeftSplit)
         {
-            if let Some(target) = hovered_target {
-                let key = chest_target_to_key(target);
+            if let Some(key) = hovered_target.and_then(chest_target_to_key) {
                 let mut held = self.player.inventory.held_item;
                 let mut ctx = ChestDragCtx {
                     chest: self.world.get_or_create_chest(pos),
@@ -531,90 +587,94 @@ impl RustCraftApp {
         let mut handled_left_gesture = false;
         if synced && mouse_left_just {
             if let Some(target) = hovered_target {
-                let key = chest_target_to_key(target);
-                let now = self.container_gestures.clock_secs;
-                if shift_held {
-                    if let Some((block, meta_id, region)) =
-                        self.container_gestures.clicks.check_shift_double(now, key)
-                    {
-                        let chest = self.world.get_or_create_chest(pos);
-                        let moved = match region {
-                            2 => transfer_matching_stacks(
-                                &mut chest.items,
-                                &mut self.player.inventory.hotbar,
-                                block,
-                                meta_id,
-                            ) | transfer_matching_stacks(
-                                &mut chest.items,
-                                &mut self.player.inventory.main,
-                                block,
-                                meta_id,
-                            ),
-                            0 | 1 => {
-                                transfer_matching_stacks(
-                                    &mut self.player.inventory.hotbar,
+                if let Some(key) = chest_target_to_key(target) {
+                    let now = self.container_gestures.clock_secs;
+                    if shift_held {
+                        if let Some((block, meta_id, region)) =
+                            self.container_gestures.clicks.check_shift_double(now, key)
+                        {
+                            let chest = self.world.get_or_create_chest(pos);
+                            let moved = match region {
+                                2 => transfer_matching_stacks(
                                     &mut chest.items,
+                                    &mut self.player.inventory.hotbar,
                                     block,
                                     meta_id,
                                 ) | transfer_matching_stacks(
-                                    &mut self.player.inventory.main,
                                     &mut chest.items,
+                                    &mut self.player.inventory.main,
                                     block,
                                     meta_id,
-                                )
+                                ),
+                                0 | 1 => {
+                                    transfer_matching_stacks(
+                                        &mut self.player.inventory.hotbar,
+                                        &mut chest.items,
+                                        block,
+                                        meta_id,
+                                    ) | transfer_matching_stacks(
+                                        &mut self.player.inventory.main,
+                                        &mut chest.items,
+                                        block,
+                                        meta_id,
+                                    )
+                                }
+                                _ => false,
+                            };
+                            if moved {
+                                container_dirty = true;
                             }
-                            _ => false,
-                        };
-                        if moved {
+                            self.audio
+                                .play_sound(crate::audio::SoundId::UiClick, 0.7, 1.0);
+                            handled_left_gesture = true;
+                        } else {
+                            let chest = self.world.get_or_create_chest(pos);
+                            let info = match target {
+                                ChestSlotTarget::Hotbar(i) => {
+                                    self.player.inventory.hotbar[i].map(|s| (0u8, s))
+                                }
+                                ChestSlotTarget::Main(i) => {
+                                    self.player.inventory.main[i].map(|s| (1u8, s))
+                                }
+                                ChestSlotTarget::Chest(i) => chest.items[i].map(|s| (2u8, s)),
+                                ChestSlotTarget::SortChest | ChestSlotTarget::SortPlayer => None,
+                            };
+                            if let Some((region, st)) = info {
+                                self.container_gestures.clicks.record_shift(
+                                    now,
+                                    key,
+                                    st.block,
+                                    st.meta_id,
+                                    region,
+                                );
+                            }
+                        }
+                    } else if self.container_gestures.clicks.check_and_record_left(now, key) {
+                        let chest = self.world.get_or_create_chest(pos);
+                        if self.player.inventory.held_item.is_none() {
+                            if let Some((slot, held)) =
+                                chest_slot_and_held_mut(chest, &mut self.player.inventory, key)
+                            {
+                                *held = slot.take();
+                                container_dirty = true;
+                            }
+                        }
+                        if gather_chest_into_cursor(chest, &mut self.player.inventory) {
                             container_dirty = true;
                         }
                         self.audio
                             .play_sound(crate::audio::SoundId::UiClick, 0.7, 1.0);
                         handled_left_gesture = true;
-                    } else {
+                    } else if let Some(held) = self.player.inventory.held_item {
                         let chest = self.world.get_or_create_chest(pos);
-                        let info = match target {
-                            ChestSlotTarget::Hotbar(i) => {
-                                self.player.inventory.hotbar[i].map(|s| (0u8, s))
-                            }
-                            ChestSlotTarget::Main(i) => {
-                                self.player.inventory.main[i].map(|s| (1u8, s))
-                            }
-                            ChestSlotTarget::Chest(i) => chest.items[i].map(|s| (2u8, s)),
-                        };
-                        if let Some((region, st)) = info {
-                            self.container_gestures.clicks.record_shift(
-                                now,
-                                key,
-                                st.block,
-                                st.meta_id,
-                                region,
-                            );
+                        let cur = chest_slot_and_held_mut(chest, &mut self.player.inventory, key)
+                            .and_then(|(s, _)| *s);
+                        if self.container_gestures.drag.begin_left_split(held, key, cur) {
+                            handled_left_gesture = true;
                         }
                     }
-                } else if self.container_gestures.clicks.check_and_record_left(now, key) {
-                    let chest = self.world.get_or_create_chest(pos);
-                    if self.player.inventory.held_item.is_none() {
-                        if let Some((slot, held)) =
-                            chest_slot_and_held_mut(chest, &mut self.player.inventory, key)
-                        {
-                            *held = slot.take();
-                            container_dirty = true;
-                        }
-                    }
-                    if gather_chest_into_cursor(chest, &mut self.player.inventory) {
-                        container_dirty = true;
-                    }
-                    self.audio
-                        .play_sound(crate::audio::SoundId::UiClick, 0.7, 1.0);
-                    handled_left_gesture = true;
-                } else if let Some(held) = self.player.inventory.held_item {
-                    let chest = self.world.get_or_create_chest(pos);
-                    let cur = chest_slot_and_held_mut(chest, &mut self.player.inventory, key)
-                        .and_then(|(s, _)| *s);
-                    if self.container_gestures.drag.begin_left_split(held, key, cur) {
-                        handled_left_gesture = true;
-                    }
+                } else {
+                    self.container_gestures.clicks.clear();
                 }
             }
         }
@@ -622,18 +682,45 @@ impl RustCraftApp {
         let click_left = (!handled_left_gesture && mouse_left_just) || gp_left_just;
         if synced && click_left {
             if let Some(target) = hovered_target {
-                let chest = self.world.get_or_create_chest(pos);
-                Self::apply_chest_primary_click(
-                    target,
-                    chest,
-                    &mut self.player.inventory,
-                    true,
-                    false,
-                    shift_held,
-                );
-                container_dirty = true;
-                self.audio
-                    .play_sound(crate::audio::SoundId::UiClick, 0.7, 1.0);
+                match target {
+                    ChestSlotTarget::SortChest => {
+                        let chest = self.world.get_or_create_chest(pos);
+                        let changed = sort_slots(&mut chest.items, self.sort_mode);
+                        if changed {
+                            container_dirty = true;
+                        }
+                        self.audio.play_sound(
+                            crate::audio::SoundId::UiClick,
+                            0.7,
+                            if changed { 1.15 } else { 0.9 },
+                        );
+                    }
+                    ChestSlotTarget::SortPlayer => {
+                        let changed = sort_slots(&mut self.player.inventory.main, self.sort_mode);
+                        if changed {
+                            container_dirty = true;
+                        }
+                        self.audio.play_sound(
+                            crate::audio::SoundId::UiClick,
+                            0.7,
+                            if changed { 1.15 } else { 0.9 },
+                        );
+                    }
+                    _ => {
+                        let chest = self.world.get_or_create_chest(pos);
+                        Self::apply_chest_primary_click(
+                            target,
+                            chest,
+                            &mut self.player.inventory,
+                            true,
+                            false,
+                            shift_held,
+                        );
+                        container_dirty = true;
+                        self.audio
+                            .play_sound(crate::audio::SoundId::UiClick, 0.7, 1.0);
+                    }
+                }
             } else if !close_clicked
                 && self.player.inventory.held_item.is_some()
                 && mouse_pos
@@ -666,6 +753,8 @@ impl RustCraftApp {
             chest,
             &self.player,
             mouse_pos,
+            self.sort_mode,
+            self.is_gamepad_active,
         );
     }
 
@@ -805,6 +894,7 @@ impl RustCraftApp {
                             );
                             container_dirty = true;
                         }
+                        FurnaceSlotTarget::SortPlayer => {}
                     }
                 }
             }
@@ -864,6 +954,7 @@ impl RustCraftApp {
                                 self.player.inventory.hotbar.swap(i, idx);
                                 container_dirty = true;
                             }
+                            FurnaceSlotTarget::SortPlayer => {}
                         }
                     }
                 }
@@ -916,6 +1007,25 @@ impl RustCraftApp {
                     }
                 }
             }
+        } else if synced
+            && self.player.gamemode != GameMode::Creative
+            && input.mouse_middle
+            && !self.prev_middle_down
+        {
+            if matches!(
+                hovered_target,
+                Some(FurnaceSlotTarget::Main(_) | FurnaceSlotTarget::SortPlayer)
+            ) {
+                let changed = sort_slots(&mut self.player.inventory.main, self.sort_mode);
+                if changed {
+                    container_dirty = true;
+                }
+                self.audio.play_sound(
+                    crate::audio::SoundId::UiClick,
+                    0.7,
+                    if changed { 1.15 } else { 0.9 },
+                );
+            }
         }
 
         // PPM / PPM-drag.
@@ -923,7 +1033,14 @@ impl RustCraftApp {
             self.container_gestures.drag.clear();
         }
         if synced && is_right_active {
-            if let Some(key) = hovered_target.and_then(furnace_target_to_key) {
+            if click_right && hovered_target == Some(FurnaceSlotTarget::SortPlayer) {
+                self.sort_mode = self.sort_mode.next();
+                if sort_slots(&mut self.player.inventory.main, self.sort_mode) {
+                    container_dirty = true;
+                }
+                self.audio
+                    .play_sound(crate::audio::SoundId::UiClick, 0.7, 1.15);
+            } else if let Some(key) = hovered_target.and_then(furnace_target_to_key) {
                 let furnace = self.world.get_or_create_furnace(pos);
                 if let Some((slot, held)) =
                     furnace_slot_and_held_mut(furnace, &mut self.player.inventory, key)
@@ -1058,7 +1175,7 @@ impl RustCraftApp {
                                 }
                                 FurnaceSlotTarget::Input => furnace.input.map(|s| (2u8, s)),
                                 FurnaceSlotTarget::Fuel => furnace.fuel.map(|s| (3u8, s)),
-                                FurnaceSlotTarget::Output => None,
+                                FurnaceSlotTarget::Output | FurnaceSlotTarget::SortPlayer => None,
                             };
                             if let Some((region, st)) = info {
                                 self.container_gestures.clicks.record_shift(
@@ -1103,20 +1220,32 @@ impl RustCraftApp {
         let click_left = (!handled_left_gesture && mouse_left_just) || gp_left_just;
         if synced && click_left {
             if let Some(target) = hovered_target {
-                let furnace = self.world.get_or_create_furnace(pos);
-                if let Some(s) = Self::apply_furnace_primary_click(
-                    target,
-                    furnace,
-                    &mut self.player.inventory,
-                    true,
-                    false,
-                    shift_held,
-                ) {
-                    furnace_smelted = Some(s);
+                if target == FurnaceSlotTarget::SortPlayer {
+                    let changed = sort_slots(&mut self.player.inventory.main, self.sort_mode);
+                    if changed {
+                        container_dirty = true;
+                    }
+                    self.audio.play_sound(
+                        crate::audio::SoundId::UiClick,
+                        0.7,
+                        if changed { 1.15 } else { 0.9 },
+                    );
+                } else {
+                    let furnace = self.world.get_or_create_furnace(pos);
+                    if let Some(s) = Self::apply_furnace_primary_click(
+                        target,
+                        furnace,
+                        &mut self.player.inventory,
+                        true,
+                        false,
+                        shift_held,
+                    ) {
+                        furnace_smelted = Some(s);
+                    }
+                    container_dirty = true;
+                    self.audio
+                        .play_sound(crate::audio::SoundId::UiClick, 0.7, 1.0);
                 }
-                container_dirty = true;
-                self.audio
-                    .play_sound(crate::audio::SoundId::UiClick, 0.7, 1.0);
             } else if !close_clicked
                 && self.player.inventory.held_item.is_some()
                 && mouse_pos
@@ -1154,6 +1283,8 @@ impl RustCraftApp {
             furnace,
             &self.player,
             mouse_pos,
+            self.sort_mode,
+            self.is_gamepad_active,
         );
     }
 

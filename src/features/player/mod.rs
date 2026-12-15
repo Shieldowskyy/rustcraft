@@ -21,8 +21,8 @@ pub use achievements::{AchievementId, AchievementProgress};
 pub use camera::Camera;
 pub use death_cause::DeathCause;
 pub use inventory::{
-    gather_matching_into_held, DoubleClickTracker, DragKind, Inventory, ItemStack, SlotDragState,
-    DOUBLE_CLICK_WINDOW_SECS,
+    gather_matching_into_held, item_sort_category, sort_slots, DoubleClickTracker, DragKind,
+    Inventory, ItemStack, SlotDragState, SortMode, DOUBLE_CLICK_WINDOW_SECS,
 };
 pub use quests::{
     quests_in_category, QuestCategory, QuestDef, QuestObjective, QuestProgress, QUESTS,

@@ -2,7 +2,7 @@
 
 use crate::core::controls::Action;
 use crate::features::blocks::{ArmorSlot, BlockId};
-use crate::features::player::{DragKind, GameMode, Inventory, ItemStack, RecipeBook};
+use crate::features::player::{sort_slots, DragKind, GameMode, Inventory, ItemStack, RecipeBook};
 use crate::features::ui::{InventoryLayout, InventorySlotTarget};
 
 use super::gestures::{
@@ -435,6 +435,24 @@ impl RustCraftApp {
                     }
                 }
             }
+        } else if self.player.gamemode != GameMode::Creative
+            && input.mouse_middle
+            && !self.prev_middle_down
+        {
+            if matches!(
+                inv_hovered_target,
+                Some(InventorySlotTarget::Main(_) | InventorySlotTarget::SortBackpack)
+            ) {
+                let changed = sort_slots(&mut self.player.inventory.main, self.sort_mode);
+                if changed {
+                    self.send_session_inventory_layout_preserving_grid();
+                }
+                self.audio.play_sound(
+                    crate::audio::SoundId::UiClick,
+                    0.7,
+                    if changed { 1.15 } else { 0.9 },
+                );
+            }
         }
 
         if !is_right_active && self.container_gestures.drag.kind() == Some(DragKind::RightSingle) {
@@ -581,6 +599,7 @@ impl RustCraftApp {
                             | InventorySlotTarget::CreativeScrollDown
                             | InventorySlotTarget::Creative(_)
                             | InventorySlotTarget::Trash
+                            | InventorySlotTarget::SortBackpack
                             | InventorySlotTarget::CraftingOutput
                     )
                 }))
@@ -629,6 +648,7 @@ impl RustCraftApp {
             &self.item_metas,
             self.local_skin.as_ref(),
             self.settings.skin_slim,
+            self.sort_mode,
         );
     }
 
@@ -722,6 +742,14 @@ impl RustCraftApp {
                     self.player.inventory.crafting_3x3.fill(None);
                 }
                 self.player.inventory.held_item = None;
+            }
+            InventorySlotTarget::SortBackpack => {
+                if !click_left {
+                    self.sort_mode = self.sort_mode.next();
+                }
+                if sort_slots(&mut self.player.inventory.main, self.sort_mode) {
+                    self.send_session_inventory_layout_preserving_grid();
+                }
             }
             InventorySlotTarget::Hotbar(idx) => {
                 if click_left {
