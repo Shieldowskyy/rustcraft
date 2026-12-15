@@ -39,6 +39,27 @@ use super::*;
     }
 
     #[test]
+    fn test_chunk_light_count_excludes_lava() {
+        let mut world = World::new_with_seed(1);
+        world.chunks.clear();
+        world.chunks.insert(
+            (0, 0),
+            Chunk::new(0, 0, vec![BlockId::Air.to_u8(); (CHUNK_SIZE_X * CHUNK_SIZE_Y * CHUNK_SIZE_Z) as usize], false),
+        );
+        world.set_block(IVec3::new(2, 20, 2), BlockId::Torch);
+        world.set_block(IVec3::new(4, 20, 4), BlockId::Glowstone);
+        world.set_block(IVec3::new(6, 20, 6), BlockId::Lava);
+        world.set_block(IVec3::new(7, 20, 6), BlockId::Lava);
+        assert_eq!(world.chunk_light_count(0, 0), 2);
+        assert_eq!(world.chunk_lava_light_count(0, 0), 2);
+
+        world.set_block(IVec3::new(6, 20, 6), BlockId::Stone);
+        world.set_block(IVec3::new(4, 20, 4), BlockId::Lava);
+        assert_eq!(world.chunk_light_count(0, 0), 1);
+        assert_eq!(world.chunk_lava_light_count(0, 0), 2);
+    }
+
+    #[test]
     fn test_bed_pair_uses_two_horizontal_blocks() {
         let mut world = World::new_with_seed(1);
         world.chunks.clear();

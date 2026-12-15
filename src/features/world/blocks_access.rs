@@ -278,6 +278,7 @@ impl World {
                 pos,
                 block == BlockId::Torch,
                 ruststone_light_params(block),
+                (previous_block == BlockId::Lava, block == BlockId::Lava),
                 block == BlockId::Chest,
                 &mut self.torches,
                 &mut self.ruststone_lights,

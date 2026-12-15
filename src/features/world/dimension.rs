@@ -58,6 +58,7 @@ pub(crate) struct ChunkLightScan {
     pub(crate) ruststone_lights: Vec<(IVec3, f32, f32)>,
     pub(crate) chests: Vec<IVec3>,
     pub(crate) dirty_neighbor_mask: u16,
+    pub(crate) lava_count: u32,
 }
 
 /// Chunk-keyed spatial index mirroring `torches`, `ruststone_lights`, and `chest_positions`.
@@ -70,21 +71,33 @@ pub(crate) struct ChunkSpatialIndex {
     pub(crate) chests: HashMap<(i32, i32), Vec<IVec3>>,
     pub(crate) torch_count: usize,
     pub(crate) ruststone_count: usize,
+    /// Per-chunk number of lava entries inside `ruststone_lights` (excluded from HUD light stats).
+    pub(crate) lava_counts: HashMap<(i32, i32), u32>,
 }
 
 impl ChunkSpatialIndex {
-    /// Returns the number of block light sources (torches + ruststone/lava/glowstone lights) in chunk `(cx, cz)`.
+    /// Returns discrete light sources (torches, ruststone, glowstone) in chunk `(cx, cz)`.
+    /// // DLACZEGO: every exposed lava block is a baked light emitter; counting them made the HUD report
+    /// // ~13k "lights" at RD 8 even though block light is vertex-baked and costs nothing on the GPU.
     #[inline]
     pub(crate) fn chunk_light_count(&self, cx: i32, cz: i32) -> u32 {
         let t = self.torches.get(&(cx, cz)).map_or(0, Vec::len);
         let r = self.ruststone_lights.get(&(cx, cz)).map_or(0, Vec::len);
-        (t + r) as u32
+        let lava = self.lava_counts.get(&(cx, cz)).copied().unwrap_or(0) as usize;
+        (t + r.saturating_sub(lava)) as u32
+    }
+
+    /// Returns the number of baked lava light emitters in chunk `(cx, cz)`.
+    #[inline]
+    pub(crate) fn chunk_lava_light_count(&self, cx: i32, cz: i32) -> u32 {
+        self.lava_counts.get(&(cx, cz)).copied().unwrap_or(0)
     }
 
     pub(crate) fn clear(&mut self) {
         self.torches.clear();
         self.ruststone_lights.clear();
         self.chests.clear();
+        self.lava_counts.clear();
         self.torch_count = 0;
         self.ruststone_count = 0;
     }
@@ -99,6 +112,7 @@ impl ChunkSpatialIndex {
     ) {
         let key = (cx, cz);
         let in_chunk = |pos: &IVec3| (pos.x >> 4) == cx && (pos.z >> 4) == cz;
+        self.lava_counts.remove(&key);
         if self.torch_count == torches.len() {
             if let Some(list) = self.torches.remove(&key) {
                 for pos in list {
@@ -139,6 +153,7 @@ impl ChunkSpatialIndex {
         pos: IVec3,
         is_torch: bool,
         ruststone_params: Option<(f32, f32)>,
+        lava_change: (bool, bool),
         is_chest: bool,
         torches: &mut HashSet<IVec3>,
         ruststone_lights: &mut HashMap<IVec3, (f32, f32)>,
@@ -158,6 +173,19 @@ impl ChunkSpatialIndex {
                     self.torches.remove(&key);
                 }
             }
+        }
+
+        let (was_lava, is_lava) = lava_change;
+        if was_lava && ruststone_lights.contains_key(&pos) {
+            if let Some(n) = self.lava_counts.get_mut(&key) {
+                *n = n.saturating_sub(1);
+                if *n == 0 {
+                    self.lava_counts.remove(&key);
+                }
+            }
+        }
+        if is_lava && ruststone_params.is_some() {
+            *self.lava_counts.entry(key).or_insert(0) += 1;
         }
 
         if let Some(params) = ruststone_params {
@@ -422,6 +450,9 @@ pub(crate) fn scan_chunk_lights_and_chests(chunk: &Chunk) -> ChunkLightScan {
                 scan.torches.push(pos);
                 mark_light_mask(&mut scan.dirty_neighbor_mask, lx, lz);
             } else if let Some((radius, intensity)) = ruststone_light_params(b) {
+                if b == BlockId::Lava {
+                    scan.lava_count += 1;
+                }
                 scan.ruststone_lights.push((pos, radius, intensity));
                 mark_light_mask(&mut scan.dirty_neighbor_mask, lx, lz);
             }
@@ -465,6 +496,9 @@ pub(super) fn apply_chunk_light_scan(
             }
         }
         spatial.ruststone_lights.insert(key, scan.ruststone_lights);
+    }
+    if scan.lava_count > 0 {
+        spatial.lava_counts.insert(key, scan.lava_count);
     }
 
     if !scan.chests.is_empty() {
