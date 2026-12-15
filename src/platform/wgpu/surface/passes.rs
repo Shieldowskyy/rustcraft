@@ -560,6 +560,7 @@ impl WgpuSurfaceRenderer {
         let chunk_anim = app.settings.chunk_anim;
 
         let frustum = FrustumPlanes::from_view_proj(&view_proj);
+        let stage = std::time::Instant::now();
         self.sync_chunks(
             &mut app.world,
             cam.position,
@@ -568,6 +569,8 @@ impl WgpuSurfaceRenderer {
             app.total_time,
         );
 
+        self.cpu_timings.chunk_mesh_upload_ms += super::ms_since(stage);
+        let stage = std::time::Instant::now();
         let is_occluded = app
             .world
             .is_view_fully_occluded(cam.position, cam.yaw, cam.pitch);
@@ -626,7 +629,11 @@ impl WgpuSurfaceRenderer {
         self.queue
             .write_buffer(&self.pipes.globals_buffer, 0, bytemuck::bytes_of(&globals));
 
+        self.cpu_timings.cull_ms += super::ms_since(stage);
+        let stage = std::time::Instant::now();
         self.upload_hud_buffer(app.pixel_buffer(), app.width as u32, app.height as u32);
+        self.cpu_timings.hud_and_postfx_ms += super::ms_since(stage);
+        let stage = std::time::Instant::now();
 
         let mut all_offsets = Vec::with_capacity(64);
         all_offsets.push(0.0);
@@ -718,6 +725,8 @@ impl WgpuSurfaceRenderer {
         self.queue
             .write_buffer(&self.pipes.instance_buffer, 0, bytemuck::cast_slice(&all_offsets));
 
+        self.cpu_timings.cull_ms += super::ms_since(stage);
+        let stage = std::time::Instant::now();
         let ent_ranges = collect_world_entities(
             &mut self.entity_batch,
             &mut self.skin_cache,
@@ -734,6 +743,8 @@ impl WgpuSurfaceRenderer {
         );
         self.entity_buffers
             .upload(&self.device, &self.queue, &self.entity_batch);
+        self.cpu_timings.entities_ms += super::ms_since(stage);
+        let stage = std::time::Instant::now();
 
         let mut ent_uni_bytes = [0u8; UNIFORM_STRIDE * ENTITY_UNIFORM_SLOTS];
         let write_ent_slot = |buf: &mut [u8], slot: usize, val: &EntityGlobals| {
@@ -1243,6 +1254,8 @@ impl WgpuSurfaceRenderer {
         }
 
         self.queue.submit(Some(encoder.finish()));
+        self.cpu_timings.terrain_ms += super::ms_since(stage);
+        let stage = std::time::Instant::now();
 
         // On-demand clean 3D save thumbnail capture (before HUD / Pause Menu is drawn on top!)
         if let Some(thumb_tex) = pre_hud_thumbnail_tex {
@@ -1287,6 +1300,7 @@ impl WgpuSurfaceRenderer {
             }
             self.queue.submit(Some(hud_enc.finish()));
         }
+        self.cpu_timings.hud_and_postfx_ms += super::ms_since(stage);
 
         let mut visible_tris = 0usize;
         let mut visible_chunks = 0u32;

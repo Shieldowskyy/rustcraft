@@ -289,6 +289,8 @@ pub struct RustCraftApp {
     pub menu_fade_timer: f32,
     pub direct_gpu_3d: bool,
     pub(crate) pending_gxm_profiler: Option<FrameProfiler>,
+    /// CPU-side stage timings of the previous direct-GPU (wgpu) frame, merged into the profiler.
+    pub(crate) direct_gpu_cpu_timings: Option<crate::core::profiler::ExternalRenderTimings>,
     pub server_enable_rether: bool,
     pub server_enable_quests: bool,
     pub server_enable_minimap: bool,

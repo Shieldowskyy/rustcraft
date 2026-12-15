@@ -267,6 +267,16 @@ impl RustCraftApp {
             cur_profiler.total_frame_ms = f_start.elapsed().as_secs_f32() * 1000.0;
         }
         cur_profiler.fps = (1.0 / dt.max(0.001)).round() as u32;
+        if let Some(ext) = self.direct_gpu_cpu_timings {
+            // DLACZEGO: wgpu frame is encoded after this update, so these are previous-frame CPU timings.
+            cur_profiler.render_cull_ms = ext.cull_ms;
+            cur_profiler.world_mesh_ms = ext.chunk_mesh_upload_ms;
+            cur_profiler.world_io_ms = cur_profiler.world_gen_ms + ext.chunk_mesh_upload_ms;
+            cur_profiler.render_terrain_ms = ext.terrain_ms;
+            cur_profiler.render_entities_ms = ext.entities_ms;
+            cur_profiler.render_ui_ms += ext.hud_and_postfx_ms;
+            cur_profiler.gpu_sync_ms = ext.gpu_sync_ms;
+        }
         self.populate_render_and_memory_stats(&mut cur_profiler);
         self.profiler.smooth_update(&cur_profiler, 0.15);
 
@@ -490,7 +500,7 @@ impl RustCraftApp {
             );
 
             if self.profiler_enabled {
-                while self.debug_right_lines.len() < 15 {
+                while self.debug_right_lines.len() < 17 {
                     self.debug_right_lines.push(String::with_capacity(96));
                 }
                 let mem = &self.profiler.memory;
@@ -575,6 +585,19 @@ impl RustCraftApp {
                     &mut self.debug_right_lines[14],
                     "Subchunks: {} ren / {} cul",
                     stats.subchunks_rendered, stats.subchunks_culled_frustum
+                );
+                let p = &self.profiler;
+                self.debug_right_lines[15].clear();
+                let _ = write!(
+                    &mut self.debug_right_lines[15],
+                    "CPU ms: sync {:.2} | cull {:.2} | ent {:.2} | enc {:.2}",
+                    p.world_mesh_ms, p.render_cull_ms, p.render_entities_ms, p.render_terrain_ms
+                );
+                self.debug_right_lines[16].clear();
+                let _ = write!(
+                    &mut self.debug_right_lines[16],
+                    "CPU ms: hud {:.2} | acquire+present {:.2} | update {:.2}",
+                    p.render_ui_ms, p.gpu_sync_ms, p.total_frame_ms
                 );
             }
         }

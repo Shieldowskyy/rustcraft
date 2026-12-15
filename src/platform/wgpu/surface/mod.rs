@@ -84,6 +84,7 @@ pub struct WgpuSurfaceRenderer {
     pub(super) last_world_dim: DimensionId,
     synced_textures_ver: u64,
     synced_mesh_ver: u64,
+    cpu_timings: crate::core::profiler::ExternalRenderTimings,
 
     backend: ::wgpu::Backend,
     gpu_name: String,
@@ -497,6 +498,7 @@ impl WgpuSurfaceRenderer {
             last_world_dim: DimensionId::Overworld,
             synced_textures_ver: 0,
             synced_mesh_ver: 0,
+            cpu_timings: Default::default(),
             backend: info.backend,
             gpu_name: info.name,
             driver_info: if info.driver_info.is_empty() {
@@ -639,7 +641,15 @@ impl WgpuSurfaceRenderer {
         );
     }
 
+    /// Renders one frame and publishes CPU-side stage timings to `app.direct_gpu_cpu_timings`.
     pub fn render_frame(&mut self, app: &mut RustCraftApp) {
+        self.cpu_timings = Default::default();
+        self.render_frame_inner(app);
+        app.direct_gpu_cpu_timings = Some(self.cpu_timings);
+    }
+
+    fn render_frame_inner(&mut self, app: &mut RustCraftApp) {
+        let sync_start = std::time::Instant::now();
         if app.renderer.textures_version != self.synced_textures_ver {
             for layer in 0..TEXTURE_LAYER_COUNT {
                 let texels = &app
@@ -674,6 +684,8 @@ impl WgpuSurfaceRenderer {
             self.synced_mesh_ver = app.renderer.mesh_cache_version;
         }
 
+        self.cpu_timings.chunk_mesh_upload_ms += ms_since(sync_start);
+        let acquire_start = std::time::Instant::now();
         let frame = match self.surface.get_current_texture() {
             Ok(f) => f,
             Err(::wgpu::SurfaceError::Lost | ::wgpu::SurfaceError::Outdated) => {
@@ -686,6 +698,7 @@ impl WgpuSurfaceRenderer {
                 return;
             }
         };
+        self.cpu_timings.gpu_sync_ms += ms_since(acquire_start);
         let surface_view = frame
             .texture
             .create_view(&::wgpu::TextureViewDescriptor::default());
@@ -710,7 +723,9 @@ impl WgpuSurfaceRenderer {
             } else {
                 self.render_2d_only(app, &surface_view);
             }
+            let present_start = std::time::Instant::now();
             frame.present();
+            self.cpu_timings.gpu_sync_ms += ms_since(present_start);
             return;
         }
 
@@ -738,7 +753,9 @@ impl WgpuSurfaceRenderer {
                     }
                 }
             }
+            let present_start = std::time::Instant::now();
             frame.present();
+            self.cpu_timings.gpu_sync_ms += ms_since(present_start);
         } else {
             // Fallback for rare swapchains without COPY_SRC: render capture frame to transient texture, then blit.
             let temp_tex = self.device.create_texture(&::wgpu::TextureDescriptor {
@@ -817,10 +834,17 @@ impl WgpuSurfaceRenderer {
                 pass.draw(0..3, 0..1);
             }
             self.queue.submit(Some(enc.finish()));
+            let present_start = std::time::Instant::now();
             frame.present();
+            self.cpu_timings.gpu_sync_ms += ms_since(present_start);
         }
     }
 }
 
 #[cfg(test)]
 mod tests;
+
+#[inline]
+pub(super) fn ms_since(start: std::time::Instant) -> f32 {
+    start.elapsed().as_secs_f32() * 1000.0
+}
