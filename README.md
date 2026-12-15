@@ -86,11 +86,11 @@ RustCraft strictly isolates all platform/OS/GPU `#[cfg]` code inside `src/platfo
 * **Crash Reporter & Sentry Telemetry (`src/core/crash_reporter/`)**:
   Panic handler capturing thread state, stack backtraces, telemetry, logger breadcrumbs, and optional Sentry upload (`--sentry-dsn <DSN>` or `SENTRY_DSN`).
 * **Authoritative Server Engine (`src/features/server/`)**:
-  Unified 20 Hz `ServerCore` powering both dedicated multiplayer servers and in-process singleplayer (`LocalServerSession`), with dirty-flag `ReplicationHub`, async chunk disk/compression workers (`world_workers`), level-aware fluid simulation (`fluid_meta`), Survival/Creative/Adventure/Spectator gamemodes, per-server challenge-response OP authentication (`op_auth`), and spawn protection (`spawn-protection`, `spawn-protection-pvp`).
+  Unified 20 Hz `ServerCore` powering both dedicated multiplayer servers and in-process singleplayer (`LocalServerSession`), with dirty-flag `ReplicationHub`, unified `BlockChangeBus`, indexed `.rcr` (`RCREG001`) 32×32 region storage with 64-byte `ChunkMeta` and 100% async background saving (`world_workers`), automatic crash-safe conversion of legacy `RUSTCRAFT1..11` singleplayer `.bin` saves on load, built-in WorldGuard (`/rg`), CoreProtect audit/rollback (`/co`), fast chunk-batched WorldEdit (`//set`, `//replace`, `//walls`, `//sphere`, `//cyl`, `//copy`, `//paste`, `//undo`, `//redo`), fast header-only `/world trim`, level-aware fluid simulation (`fluid_meta`), Survival/Creative/Adventure/Spectator gamemodes, per-server challenge-response OP authentication (`op_auth`), and spawn protection (`spawn-protection`, `spawn-protection-pvp`).
 * **Server-Side Lua 5.4 Scripting (`src/features/scripting/`)**:
   Zero-dependency embedded Lua 5.4 VM running isolated plugins (`plugins/`) and gamemodes (`gamemodes/`) identically across dedicated servers and singleplayer, with events, regions, teams, holograms, scriptable HUD/modals, dynamic worlds, LuaLS types (`types/rustcraft_api.lua`), and headless test runner (see [SCRIPTING_GUIDE.md](SCRIPTING_GUIDE.md)).
 * **Multiplayer Networking (`src/features/net/`, `src/bin/rustcraft-server.rs`)**:
-  TCP client-server synchronization, entity interpolation, UDP LAN discovery, encrypted CG-NAT relay hosting (TCP + WebSocket), operator commands (`/god`, `/setspawn`, `/effect`, `/weather`, `/locate`, `/script`, …), and `server.properties` controls (`spawn-protection`, `spawn-protection-pvp`, `player-password`, `enforce-passwords`, `pause-should-stop-player`, etc.).
+  TCP client-server synchronization, entity interpolation, UDP LAN discovery, encrypted CG-NAT relay hosting (TCP + WebSocket), operator commands (`/god`, `/setspawn`, `/effect`, `/weather`, `/locate`, `/script`, `/world trim`, `/rg`, `/co`, `//set`, …), and `server.properties` controls (`spawn-protection`, `spawn-protection-pvp`, `player-password`, `enforce-passwords`, `pause-should-stop-player`, etc.).
 * **Wi-Fi / HTTP OTA Auto-Updater (`src/platform/ota/`, `src/platform/vita/updater.rs`, `RustCraftUpdater.java`)**:
   Zero-config startup self-patcher for **PlayStation Vita** and **Android** with UDP LAN auto-discovery (`port 26657`), HTTP streaming (`port 26658`), `SHA-256` + binary header verification (`SCE\0` / `\x7FELF`), `.bak` rollback protection, and voxel-styled 3D progress UI.
 * **CLI Argument Parser (`src/cli.rs`)**:
@@ -214,6 +214,8 @@ tar -xzf rustcraft-server-x86_64-unknown-linux-gnu.tar.gz
 ./rustcraft-server --relay-server --relay-port 26657
 # Or dedicated world server:
 ./rustcraft-server --server --port 26656 --seed 133742
+# Or migrate a legacy per-chunk server world directory into indexed .rcr region files:
+./rustcraft-server --migrate-world world
 ```
 
 ### PlayStation Vita, Android, macOS & WebAssembly
@@ -407,7 +409,7 @@ rustcraft/
     ├── features/                      # Platform-agnostic game domains (378 files, 114,958 LOC)
     │   ├── blocks/                    # BlockId, specs, blast resistance, colors, tools, texture tables
     │   ├── meshing/                   # CPU chunk/subchunk mesher, AO flip, non-cube shapes
-    │   ├── world/                     # Chunks, fluid_meta, 37 biomes, Rether, portals, villages, weather, lighting, storage
+    │   ├── world/                     # Chunks, .rcr region_file & ChunkMeta, fluid_meta, 37 biomes, Rether, portals, villages, weather, lighting, storage
     │   ├── physics/                   # Player/mob AABB collision, fluid/ladder physics, raycasting, acoustics
     │   ├── entities/                  # 15 mobs (AI, models, combat), dropped items, arrows, particles
     │   ├── player/                    # Player state, skins (RCSK), Jump Boost, inventory, recipes, quests, achievements
@@ -415,7 +417,7 @@ rustcraft/
     │   ├── ui/                        # HUD, script modals, menus, inventory, containers, minimap, worldmap, chat + commands
     │   ├── audio/                     # 64-voice SPSC mixer, synth SFX, spatial audio, Ogg/Opus soundtrack
     │   ├── net/                       # TCP protocol, client, server, ChaCha20 relay + WebSocket, LAN discovery
-    │   ├── server/                    # Authoritative ServerCore, LocalServerSession, ReplicationHub, op_auth, API state
+    │   ├── server/                    # Authoritative ServerCore, BlockChangeBus, WorldGuard (/rg), CoreProtect (/co), WorldEdit (//), /world trim, .rcr persistence, LocalServerSession
     │   ├── scripting/                 # Zero-dep Lua 5.4 VM, bindings, scheduler, profiler, headless test runner
     │   ├── modding/                   # JSON mod loader & runtime texture synthesis
     │   └── autotest/                  # Automated gameplay smoke-test runner
