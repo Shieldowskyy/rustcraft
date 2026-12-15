@@ -101,7 +101,7 @@ impl Renderer {
                 }
 
                 let surface_y = world.get_highest_block_y(wx, wz) as f32;
-                let y_max = (cam_y + 9.0).min(64.0);
+                let y_max = cam_y + 9.0;
                 let y_min = surface_y.max(cam_y - 6.0);
                 if y_max <= y_min {
                     continue;

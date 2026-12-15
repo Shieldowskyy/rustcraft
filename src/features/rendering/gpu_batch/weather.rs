@@ -44,7 +44,7 @@ pub fn append_precipitation(
             }
 
             let surface_y = world.get_highest_block_y(wx, wz) as f32;
-            let y_max = (cam_pos.y + 9.0).min(64.0);
+            let y_max = cam_pos.y + 9.0;
             let y_min = surface_y.max(cam_pos.y - 6.0);
             if y_max <= y_min {
                 continue;
@@ -139,5 +139,51 @@ pub fn append_lightning_bolts(
             let c = perp * 0.08;
             batch.push_untextured_quad(p0 - c, p0 + c, p1 + c, p1 - c, [1.0, 1.0, 1.0, fade]);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::features::world::{WeatherType, WorldGeneratorType};
+    use crate::graphics::atlas::TextureId;
+
+    #[derive(Default)]
+    struct CountingSink {
+        quads: usize,
+    }
+
+    impl EntityQuadSink for CountingSink {
+        fn push_textured_quad(
+            &mut self,
+            _: Vec3,
+            _: Vec3,
+            _: Vec3,
+            _: Vec3,
+            _: TextureId,
+            _: [f32; 4],
+            _: [u8; 4],
+        ) {
+            self.quads += 1;
+        }
+        fn push_untextured_quad(&mut self, _: Vec3, _: Vec3, _: Vec3, _: Vec3, _: [f32; 4]) {
+            self.quads += 1;
+        }
+    }
+
+    #[test]
+    fn precipitation_renders_above_y_64() {
+        let mut world = World::new_with_generator(42, WorldGeneratorType::Superflat);
+        world.weather.current_type = WeatherType::Rain;
+        world.weather.rain_strength = 1.0;
+
+        let mut sink = CountingSink::default();
+        let cam = Camera::new(Vec3::new(8.5, 92.0, 8.5));
+        append_precipitation(&mut sink, &world, &cam, 1.25);
+        assert!(
+            sink.quads > 0,
+            "Rain must render above Y=64 (got {} quads at Y=92)",
+            sink.quads
+        );
     }
 }
