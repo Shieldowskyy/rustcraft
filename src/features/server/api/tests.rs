@@ -394,6 +394,7 @@ fn region_flags_and_movement_region_enter_leave_events_are_enforced() {
             interact: Some(false),
             fall_damage: Some(false),
             hunger: Some(false),
+            ..RegionFlags::default()
         },
     );
     core.api_define_region_box(

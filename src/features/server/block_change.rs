@@ -295,8 +295,22 @@ impl ServerCore {
         {
             return true;
         }
-        if let BlockActor::Player(_) = actor {
-            let flags = self.api.regions.effective_flags_at_block(dim, pos.as_ivec3());
+        let flags = self.api.regions.effective_flags_at_block(dim, pos.as_ivec3());
+        match cause {
+            ChangeCause::Explosion if flags.tnt == Some(false) => return false,
+            ChangeCause::Fluid if flags.fluid_flow == Some(false) => return false,
+            _ => {}
+        }
+        if let BlockActor::Player(pid) = actor {
+            if let Some(p) = self.players.get(&pid) {
+                if self
+                    .api
+                    .regions
+                    .is_member_or_owner_at_block(dim, pos.as_ivec3(), &p.nickname)
+                {
+                    return true;
+                }
+            }
             match cause {
                 ChangeCause::Break if flags.break_blocks == Some(false) => return false,
                 ChangeCause::Place if flags.build == Some(false) => return false,

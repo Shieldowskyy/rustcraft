@@ -335,6 +335,7 @@ pub struct ServerCore {
     pub skin_cache: HashMap<[u8; 32], super::skins::CachedServerSkin>,
     pub api: super::api::ServerApiState,
     pub block_changes: super::block_change::BlockChangeBus,
+    pub selections: HashMap<u32, super::commands_region::PlayerSelection>,
     pub scripts: Option<Box<crate::features::scripting::ScriptHost>>,
     pub(super) api_call_depth: u8,
     auto_save_accum: f32,
@@ -372,8 +373,14 @@ impl ServerCore {
             WorldPersistence::SaveSlot(_) | WorldPersistence::Memory => None,
         };
         let mut worlds = super::worlds::WorldRegistry::new();
+        let mut api = super::api::ServerApiState::new();
         if let WorldPersistence::Directory(dir) = &persistence {
             worlds.add_schematic_dir(dir.join("schematics"));
+            if let Ok(raw) = crate::platform::storage::read_file(&dir.join("regions.bin")) {
+                if let Err(err) = api.regions.load_persistent_bytes(&raw) {
+                    crate::server_warn!("[SERVER] Failed to decode regions.bin: {}", err);
+                }
+            }
         }
         let world = ServerWorld::new(config.level_seed, generator_type, persistence);
         let mut sim = ServerSimulation::new(config.level_seed, weather_type, weather_timer);
@@ -411,8 +418,9 @@ impl ServerCore {
             locate_cooldowns: HashMap::new(),
             tpa_requests: Vec::new(),
             skin_cache: HashMap::new(),
-            api: super::api::ServerApiState::new(),
+            api,
             block_changes: super::block_change::BlockChangeBus::new(),
+            selections: HashMap::new(),
             scripts: Some(Box::new(crate::features::scripting::ScriptHost::new(
                 script_data_dir,
             ))),
@@ -483,12 +491,23 @@ impl ServerCore {
         let saved_entities = self.entities.to_saved_entities();
         self.world
             .enqueue_aux_save(SaveWorkerJob::Entities(saved_entities), flush_all)?;
-        if let Some(host) = self.scripts.as_mut() {
-            let files = host.take_dirty_store_files();
-            if !files.is_empty() {
-                self.world
-                    .enqueue_aux_save(SaveWorkerJob::AtomicFiles(files), flush_all)?;
+        let mut aux_files = if let Some(host) = self.scripts.as_mut() {
+            host.take_dirty_store_files()
+        } else {
+            Vec::new()
+        };
+        if self.api.regions.dirty {
+            if let Some(root) = self.world.persistence.directory_root() {
+                aux_files.push((
+                    root.join("regions.bin"),
+                    self.api.regions.encode_persistent_bytes(),
+                ));
+                self.api.regions.dirty = false;
             }
+        }
+        if !aux_files.is_empty() {
+            self.world
+                .enqueue_aux_save(SaveWorkerJob::AtomicFiles(aux_files), flush_all)?;
         }
         if flush_all {
             let saved = self.world.save_dirty(&meta)?;

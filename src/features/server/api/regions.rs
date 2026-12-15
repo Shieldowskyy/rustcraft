@@ -1,5 +1,5 @@
-//! Przestrzenny menedżer regionów (`RegionManager`) z indeksowaniem po chunkach i śledzeniem wejść/wyjść graczy.
-//! Pozwala definiować strefy AABB/Sphere z flagami `RegionFlags` (pvp, build, break, interact, fall_damage, hunger).
+//! Przestrzenny menedżer regionów WorldGuard (`RegionManager`) z indeksowaniem po chunkach `O(1)`.
+//! Obsługuje priorytety, dziedziczenie po rodzicu, regiony `__global__`, właścicieli/członków i komunikaty wejścia/wyjścia.
 
 use std::collections::{HashMap, HashSet};
 
@@ -8,7 +8,10 @@ use crate::features::world::DimensionId;
 
 use super::types::{OwnerId, RegionFlags, RegionShape};
 
-/// Nazwany obszar przestrzenny w konkretnym wymiarze z zestawem flag rozgrywki.
+pub const GLOBAL_REGION_ID: &str = "__global__";
+const MAX_PARENT_DEPTH: usize = 8;
+
+/// Nazwany obszar przestrzenny w konkretnym wymiarze z zestawem flag, priorytetem i listą członków.
 #[derive(Clone, Debug)]
 pub struct Region {
     pub id: String,
@@ -16,14 +19,51 @@ pub struct Region {
     pub dimension: DimensionId,
     pub shape: RegionShape,
     pub flags: RegionFlags,
+    pub priority: i32,
+    pub parent: Option<String>,
+    pub owners: HashSet<String>,
+    pub members: HashSet<String>,
+    pub greeting: Option<String>,
+    pub farewell: Option<String>,
+}
+
+impl Region {
+    pub fn new(
+        id: impl Into<String>,
+        owner: OwnerId,
+        dimension: DimensionId,
+        shape: RegionShape,
+        flags: RegionFlags,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            owner,
+            dimension,
+            shape,
+            flags,
+            priority: 0,
+            parent: None,
+            owners: HashSet::new(),
+            members: HashSet::new(),
+            greeting: None,
+            farewell: None,
+        }
+    }
+
+    pub fn is_member_or_owner(&self, nickname: &str) -> bool {
+        let key = nickname.trim().to_ascii_lowercase();
+        self.owners.contains(&key) || self.members.contains(&key)
+    }
 }
 
 /// Indeksowany chunkowo rejestr regionów serwera oraz przynależności graczy do stref.
 #[derive(Default)]
 pub struct RegionManager {
     regions: HashMap<String, Region>,
+    global_regions: HashMap<DimensionId, Region>,
     chunk_index: HashMap<(DimensionId, i32, i32), Vec<String>>,
     player_regions: HashMap<u32, HashSet<String>>,
+    pub dirty: bool,
 }
 
 impl RegionManager {
@@ -33,6 +73,16 @@ impl RegionManager {
 
     /// Dodaje lub nadpisuje region i aktualizuje indeks chunkowy.
     pub fn define(&mut self, region: Region) {
+        if region.owner == OwnerId::CORE {
+            self.dirty = true;
+        }
+        if region.shape == RegionShape::Global || region.id.eq_ignore_ascii_case(GLOBAL_REGION_ID) {
+            let mut g = region;
+            g.id = GLOBAL_REGION_ID.to_string();
+            g.shape = RegionShape::Global;
+            self.global_regions.insert(g.dimension, g);
+            return;
+        }
         if self.regions.contains_key(&region.id) {
             self.remove(&region.id);
         }
@@ -64,13 +114,7 @@ impl RegionManager {
         b: IVec3,
         flags: RegionFlags,
     ) {
-        self.define(Region {
-            id: id.into(),
-            owner,
-            dimension,
-            shape: RegionShape::aabb(a, b),
-            flags,
-        });
+        self.define(Region::new(id, owner, dimension, RegionShape::aabb(a, b), flags));
     }
 
     /// Wygodny skrót do rejestracji sferycznego regionu.
@@ -83,13 +127,27 @@ impl RegionManager {
         radius: f32,
         flags: RegionFlags,
     ) {
-        self.define(Region {
-            id: id.into(),
+        self.define(Region::new(
+            id,
             owner,
             dimension,
-            shape: RegionShape::sphere(center, radius),
+            RegionShape::sphere(center, radius),
             flags,
-        });
+        ));
+    }
+
+    /// Zwraca (lub tworzy) globalny region `__global__` dla danego wymiaru.
+    pub fn global_mut(&mut self, dimension: DimensionId) -> &mut Region {
+        self.dirty = true;
+        self.global_regions.entry(dimension).or_insert_with(|| {
+            Region::new(
+                GLOBAL_REGION_ID,
+                OwnerId::CORE,
+                dimension,
+                RegionShape::Global,
+                RegionFlags::default(),
+            )
+        })
     }
 
     /// Usuwa pojedynczy region po identyfikatorze.
@@ -97,6 +155,9 @@ impl RegionManager {
         let Some(region) = self.regions.remove(id) else {
             return false;
         };
+        if region.owner == OwnerId::CORE {
+            self.dirty = true;
+        }
         let (min_cx, max_cx, min_cz, max_cz) = region.shape.chunk_bounds();
         let clamped_min_cx = min_cx.max(-512);
         let clamped_max_cx = max_cx.min(512);
@@ -138,12 +199,28 @@ impl RegionManager {
         self.regions.get(id)
     }
 
+    pub fn get_mut(&mut self, id: &str) -> Option<&mut Region> {
+        let r = self.regions.get_mut(id)?;
+        if r.owner == OwnerId::CORE {
+            self.dirty = true;
+        }
+        Some(r)
+    }
+
+    pub fn get_global(&self, dimension: DimensionId) -> Option<&Region> {
+        self.global_regions.get(&dimension)
+    }
+
+    pub fn all_regions(&self) -> impl Iterator<Item = &Region> {
+        self.regions.values().chain(self.global_regions.values())
+    }
+
     pub fn len(&self) -> usize {
         self.regions.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.regions.is_empty()
+        self.regions.is_empty() && self.global_regions.is_empty()
     }
 
     /// Zwraca posortowaną listę ID regionów zawierających punkt `pos` w danym wymiarze.
@@ -194,54 +271,160 @@ impl RegionManager {
         matched
     }
 
-    /// Oblicza efektywne (najbardziej restrykcyjne) flagi dla punktu w świecie.
-    pub fn effective_flags_at_point(&self, dimension: DimensionId, pos: Vec3) -> RegionFlags {
+    /// Rozwiązuje pełne flagi pojedynczego regionu z dziedziczeniem po łańcuchu `parent` (z ochroną przed cyklem).
+    fn resolve_region_flags(&self, start: &Region) -> RegionFlags {
+        let mut out = start.flags;
+        let mut cur_parent = start.parent.as_deref();
+        for _ in 0..MAX_PARENT_DEPTH {
+            let Some(pid) = cur_parent else {
+                break;
+            };
+            let Some(parent) = self.regions.get(pid) else {
+                break;
+            };
+            out.merge_fallback(&parent.flags);
+            cur_parent = parent.parent.as_deref();
+        }
+        out
+    }
+
+    fn resolve_matches(&self, dimension: DimensionId, matched: &[&Region]) -> RegionFlags {
         let mut flags = RegionFlags::default();
-        if self.regions.is_empty() {
-            return flags;
+        if !matched.is_empty() {
+            let max_prio = matched.iter().map(|r| r.priority).max().unwrap_or(0);
+            for r in matched.iter().filter(|r| r.priority == max_prio) {
+                let resolved = self.resolve_region_flags(r);
+                flags.merge_restrictive(&resolved);
+            }
+            // Flagi nieustawione w najwyższym priorytecie dziedziczą z niższych priorytetów w tym samym punkcie.
+            let mut lower: Vec<&Region> = matched
+                .iter()
+                .copied()
+                .filter(|r| r.priority < max_prio)
+                .collect();
+            lower.sort_by(|a, b| b.priority.cmp(&a.priority));
+            for r in lower {
+                let resolved = self.resolve_region_flags(r);
+                flags.merge_fallback(&resolved);
+            }
+        }
+        if let Some(global) = self.global_regions.get(&dimension) {
+            flags.merge_fallback(&global.flags);
+        }
+        flags
+    }
+
+    /// Oblicza efektywne flagi (z priorytetami, dziedziczeniem i `__global__`) dla punktu w świecie.
+    pub fn effective_flags_at_point(&self, dimension: DimensionId, pos: Vec3) -> RegionFlags {
+        if self.regions.is_empty() && self.global_regions.is_empty() {
+            return RegionFlags::default();
         }
         let cx = (pos.x.floor() as i32) >> 4;
         let cz = (pos.z.floor() as i32) >> 4;
+        let mut matched = Vec::new();
         if let Some(candidates) = self.chunk_index.get(&(dimension, cx, cz)) {
             for rid in candidates {
                 if let Some(region) = self.regions.get(rid.as_str()) {
                     if region.shape.contains_point(pos) {
-                        flags.merge_restrictive(&region.flags);
+                        matched.push(region);
                     }
                 }
             }
         }
-        flags
+        self.resolve_matches(dimension, &matched)
     }
 
-    /// Oblicza efektywne (najbardziej restrykcyjne) flagi dla pozycji bloku.
+    /// Oblicza efektywne flagi (z priorytetami, dziedziczeniem i `__global__`) dla pozycji bloku.
     pub fn effective_flags_at_block(&self, dimension: DimensionId, pos: IVec3) -> RegionFlags {
-        let mut flags = RegionFlags::default();
-        if self.regions.is_empty() {
-            return flags;
+        if self.regions.is_empty() && self.global_regions.is_empty() {
+            return RegionFlags::default();
         }
         let cx = pos.x >> 4;
         let cz = pos.z >> 4;
+        let mut matched = Vec::new();
         if let Some(candidates) = self.chunk_index.get(&(dimension, cx, cz)) {
             for rid in candidates {
                 if let Some(region) = self.regions.get(rid.as_str()) {
                     if region.shape.contains_block(pos) {
-                        flags.merge_restrictive(&region.flags);
+                        matched.push(region);
                     }
                 }
             }
         }
-        flags
+        self.resolve_matches(dimension, &matched)
     }
 
-    /// Zwraca `true`, jeśli chunk `(dimension, cx, cz)` przecina się z jakimkolwiek zdefiniowanym regionem (`O(1)`).
+    /// Zwraca `true`, jeśli gracz `nickname` jest właścicielem lub członkiem najwyższego priorytetu regionu (lub jego rodzica) na bloku `pos`.
+    pub fn is_member_or_owner_at_block(
+        &self,
+        dimension: DimensionId,
+        pos: IVec3,
+        nickname: &str,
+    ) -> bool {
+        let cx = pos.x >> 4;
+        let cz = pos.z >> 4;
+        let Some(candidates) = self.chunk_index.get(&(dimension, cx, cz)) else {
+            return false;
+        };
+        let mut matched = Vec::new();
+        for rid in candidates {
+            if let Some(r) = self.regions.get(rid.as_str()) {
+                if r.shape.contains_block(pos) {
+                    matched.push(r);
+                }
+            }
+        }
+        let Some(max_prio) = matched.iter().map(|r| r.priority).max() else {
+            return false;
+        };
+        for r in matched.into_iter().filter(|r| r.priority == max_prio) {
+            if r.is_member_or_owner(nickname) {
+                return true;
+            }
+            let mut cur_parent = r.parent.as_deref();
+            for _ in 0..MAX_PARENT_DEPTH {
+                let Some(pid) = cur_parent else {
+                    break;
+                };
+                let Some(parent) = self.regions.get(pid) else {
+                    break;
+                };
+                if parent.is_member_or_owner(nickname) {
+                    return true;
+                }
+                cur_parent = parent.parent.as_deref();
+            }
+        }
+        false
+    }
+
+    /// Zwraca `true`, jeśli chunk `(dimension, cx, cz)` przecina się z jakimkolwiek regionem chronionym przed trimem.
     pub fn chunk_intersects_any_region(&self, dimension: DimensionId, cx: i32, cz: i32) -> bool {
-        self.chunk_index
-            .get(&(dimension, cx, cz))
-            .is_some_and(|v| !v.is_empty())
+        let Some(candidates) = self.chunk_index.get(&(dimension, cx, cz)) else {
+            return false;
+        };
+        candidates.iter().any(|rid| {
+            self.regions
+                .get(rid.as_str())
+                .is_some_and(|r| r.flags.trim_protect != Some(false))
+        })
     }
 
-    /// Zwraca migawkę zbioru regionów, w których aktualnie przebywa gracz.
+    /// Wczytuje listę trwałych regionów z binarnego pliku `regions.bin` bez oznaczania `dirty`.
+    pub fn load_persistent_bytes(&mut self, bytes: &[u8]) -> Result<usize, String> {
+        let loaded = super::regions_io::decode_regions(bytes)?;
+        let count = loaded.len();
+        for region in loaded {
+            self.define(region);
+        }
+        self.dirty = false;
+        Ok(count)
+    }
+
+    pub fn encode_persistent_bytes(&self) -> Vec<u8> {
+        super::regions_io::encode_regions(self)
+    }
+
     pub fn player_regions_snapshot(&self, player_id: u32) -> HashSet<String> {
         self.player_regions
             .get(&player_id)
@@ -249,7 +432,6 @@ impl RegionManager {
             .unwrap_or_default()
     }
 
-    /// Przywraca poprzedni zbiór regionów gracza (np. gdy wejście do regionu zostało anulowane).
     pub fn restore_player_regions(&mut self, player_id: u32, prev: HashSet<String>) {
         if prev.is_empty() {
             self.player_regions.remove(&player_id);
@@ -258,7 +440,6 @@ impl RegionManager {
         }
     }
 
-    /// Aktualizuje zbiór regionów gracza dla nowej pozycji i zwraca `(entered, left)`.
     pub fn update_player_regions(
         &mut self,
         player_id: u32,
@@ -289,7 +470,6 @@ impl RegionManager {
         (entered, left)
     }
 
-    /// Czyści stan śledzenia regionów dla rozłączonego gracza.
     pub fn clear_player(&mut self, player_id: u32) {
         self.player_regions.remove(&player_id);
     }

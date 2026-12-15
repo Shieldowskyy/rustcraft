@@ -40,6 +40,8 @@ pub enum RegionShape {
     Aabb { min: IVec3, max: IVec3 },
     /// Sfera wyśrodkowana w `center` o promieniu `radius` (w blokach).
     Sphere { center: Vec3, radius: f32 },
+    /// Region globalny obejmujący cały wymiar (`__global__`).
+    Global,
 }
 
 impl RegionShape {
@@ -74,6 +76,7 @@ impl RegionShape {
             Self::Sphere { center, radius } => {
                 (pos - center).length_sq() <= radius * radius
             }
+            Self::Global => true,
         }
     }
 
@@ -96,6 +99,7 @@ impl RegionShape {
                 );
                 (block_center - center).length_sq() <= radius * radius
             }
+            Self::Global => true,
         }
     }
 
@@ -110,11 +114,12 @@ impl RegionShape {
                 let max_z = (center.z + radius).ceil() as i32;
                 (min_x >> 4, max_x >> 4, min_z >> 4, max_z >> 4)
             }
+            Self::Global => (0, -1, 0, -1),
         }
     }
 }
 
-/// Flagi reguł rozgrywki dla regionu (`None` = dziedzicz ustawienie domyślne serwera).
+/// Flagi reguł rozgrywki dla regionu (`None` = dziedzicz z rodzica / `__global__` / ustawień serwera).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RegionFlags {
     pub pvp: Option<bool>,
@@ -123,10 +128,18 @@ pub struct RegionFlags {
     pub interact: Option<bool>,
     pub fall_damage: Option<bool>,
     pub hunger: Option<bool>,
+    pub tnt: Option<bool>,
+    pub fluid_flow: Option<bool>,
+    pub fire_spread: Option<bool>,
+    pub mob_spawning: Option<bool>,
+    pub chest_access: Option<bool>,
+    pub entry: Option<bool>,
+    pub exit: Option<bool>,
+    pub trim_protect: Option<bool>,
 }
 
 impl RegionFlags {
-    /// Łączy flagi dwóch nachodzących regionów — `Some(false)` ma zawsze pierwszeństwo (najbardziej restrykcyjna wygrywa).
+    /// Łączy flagi dwóch nachodzących regionów o tym samym priorytecie — `Some(false)` ma pierwszeństwo.
     pub fn merge_restrictive(&mut self, other: &Self) {
         fn merge_opt(dst: &mut Option<bool>, src: Option<bool>) {
             match (*dst, src) {
@@ -141,5 +154,87 @@ impl RegionFlags {
         merge_opt(&mut self.interact, other.interact);
         merge_opt(&mut self.fall_damage, other.fall_damage);
         merge_opt(&mut self.hunger, other.hunger);
+        merge_opt(&mut self.tnt, other.tnt);
+        merge_opt(&mut self.fluid_flow, other.fluid_flow);
+        merge_opt(&mut self.fire_spread, other.fire_spread);
+        merge_opt(&mut self.mob_spawning, other.mob_spawning);
+        merge_opt(&mut self.chest_access, other.chest_access);
+        merge_opt(&mut self.entry, other.entry);
+        merge_opt(&mut self.exit, other.exit);
+        merge_opt(&mut self.trim_protect, other.trim_protect);
+    }
+
+    /// Uzupełnia wyłącznie nieustawione (`None`) flagi wartościami z rodzica lub `__global__`.
+    pub fn merge_fallback(&mut self, parent: &Self) {
+        fn fill(dst: &mut Option<bool>, src: Option<bool>) {
+            if dst.is_none() {
+                *dst = src;
+            }
+        }
+        fill(&mut self.pvp, parent.pvp);
+        fill(&mut self.build, parent.build);
+        fill(&mut self.break_blocks, parent.break_blocks);
+        fill(&mut self.interact, parent.interact);
+        fill(&mut self.fall_damage, parent.fall_damage);
+        fill(&mut self.hunger, parent.hunger);
+        fill(&mut self.tnt, parent.tnt);
+        fill(&mut self.fluid_flow, parent.fluid_flow);
+        fill(&mut self.fire_spread, parent.fire_spread);
+        fill(&mut self.mob_spawning, parent.mob_spawning);
+        fill(&mut self.chest_access, parent.chest_access);
+        fill(&mut self.entry, parent.entry);
+        fill(&mut self.exit, parent.exit);
+        fill(&mut self.trim_protect, parent.trim_protect);
+    }
+
+    /// Ustawia flagę po nazwie (z `/rg flag <id> <flaga> <allow|deny|none>`).
+    pub fn set_by_name(&mut self, name: &str, value: Option<bool>) -> bool {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "pvp" => self.pvp = value,
+            "build" | "place" => self.build = value,
+            "break" | "break-blocks" | "break_blocks" => self.break_blocks = value,
+            "use" | "interact" => self.interact = value,
+            "fall-damage" | "fall_damage" => self.fall_damage = value,
+            "hunger" => self.hunger = value,
+            "tnt" | "explosions" => self.tnt = value,
+            "fluid-flow" | "fluid_flow" | "water-flow" | "lava-flow" => self.fluid_flow = value,
+            "fire-spread" | "fire_spread" => self.fire_spread = value,
+            "mob-spawning" | "mob_spawning" => self.mob_spawning = value,
+            "chest-access" | "chest_access" => self.chest_access = value,
+            "entry" => self.entry = value,
+            "exit" => self.exit = value,
+            "trim-protect" | "trim_protect" => self.trim_protect = value,
+            _ => return false,
+        }
+        true
+    }
+
+    /// Zwraca czytelne zestawienie ustawionych flag regionu.
+    pub fn format_summary(&self) -> String {
+        let pairs: [(&str, Option<bool>); 14] = [
+            ("pvp", self.pvp),
+            ("build", self.build),
+            ("break", self.break_blocks),
+            ("use", self.interact),
+            ("fall-damage", self.fall_damage),
+            ("hunger", self.hunger),
+            ("tnt", self.tnt),
+            ("fluid-flow", self.fluid_flow),
+            ("fire-spread", self.fire_spread),
+            ("mob-spawning", self.mob_spawning),
+            ("chest-access", self.chest_access),
+            ("entry", self.entry),
+            ("exit", self.exit),
+            ("trim-protect", self.trim_protect),
+        ];
+        let active: Vec<String> = pairs
+            .into_iter()
+            .filter_map(|(k, v)| v.map(|b| format!("{k}={}", if b { "allow" } else { "deny" })))
+            .collect();
+        if active.is_empty() {
+            "(none)".to_string()
+        } else {
+            active.join(", ")
+        }
     }
 }

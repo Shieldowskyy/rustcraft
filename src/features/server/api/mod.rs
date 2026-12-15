@@ -7,6 +7,9 @@ mod events;
 mod holograms;
 mod item_meta;
 mod regions;
+mod regions_io;
+#[cfg(test)]
+mod regions_tests;
 mod teams;
 #[cfg(test)]
 mod tests;
@@ -33,7 +36,8 @@ pub use events::{
 };
 pub use holograms::{HologramManager, ManagedHologram};
 pub use item_meta::ItemMetaStore;
-pub use regions::{Region, RegionManager};
+pub use regions::{Region, RegionManager, GLOBAL_REGION_ID};
+pub use regions_io::{decode_regions, encode_regions};
 pub use teams::{TeamDef, TeamManager};
 pub use types::{
     EventPriority, ListenerHandle, OwnerId, RegionFlags, RegionShape, MAX_SCRIPT_DEPTH,
