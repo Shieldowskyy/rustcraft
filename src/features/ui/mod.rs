@@ -17,12 +17,14 @@ pub mod multiplayer_menu;
 pub mod nickname_ui;
 pub mod player_list_ui;
 pub mod quests_ui;
+pub mod resource_toast;
 pub mod save_select;
 pub mod script_modal;
 pub mod settings_ui;
 pub mod skin_browser;
 pub mod skin_preview_3d;
 pub mod splashes;
+pub mod toasts;
 pub mod widgets;
 
 pub use achievements_ui::{
@@ -84,6 +86,7 @@ pub use quests_ui::{
     QUESTBOOK_VISIBLE_CARDS, draw_quest_toast, draw_questbook, questbook_card_at,
     questbook_claim_hit, questbook_close_hit, questbook_tab_at,
 };
+pub use resource_toast::{ResourceKind, ResourceMonitor};
 pub use save_select::{
     MAX_SAVE_SLOTS, VISIBLE_SAVE_ROWS, draw_save_select_menu, save_bottom_button_rects,
     save_card_rects,
@@ -102,4 +105,8 @@ pub use skin_browser::{
     SKIN_BROWSER_RECT_COUNT, SKIN_BROWSER_VISIBLE_ROWS,
 };
 pub use skin_preview_3d::{draw_skin_preview_3d, SkinPreview3DParams};
+pub use toasts::{
+    draw_toast_card_at, toast_smoothstep_alpha, ToastEntry, ToastManager, ToastSpec, ToastStack,
+    TOAST_GAP, TOAST_HEIGHT, TOAST_MARGIN, TOAST_WIDTH,
+};
 pub use widgets::{Button, ButtonVariant, Grid, HStack, Rect, TextInput, Toast, UiCanvas, VStack};

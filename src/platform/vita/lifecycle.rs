@@ -194,6 +194,11 @@ pub fn run_vita_app() {
             app.chunk_slots_info = (slots_used, max_slots);
             app.cdram_mb = cdram as f32 / (1024.0 * 1024.0);
             app.ram_mb = ram as f32 / (1024.0 * 1024.0);
+            // PS Vita has 128 MB of CDRAM; track live GXM CDRAM usage against it.
+            app.gpu_vram_usage = crate::platform::resources::ResourceUsage::new(
+                cdram as u64,
+                128 * 1024 * 1024,
+            );
 
             let (draw_calls, tris_rendered, tris_culled, subchunks_rendered, subchunks_culled) =
                 gxm.last_render_telemetry();

@@ -690,6 +690,13 @@ impl WgpuSurfaceRenderer {
             .texture
             .create_view(&::wgpu::TextureViewDescriptor::default());
 
+        let (main_used, main_max) = self.chunk_arena.vram_budget_bytes();
+        let (portal_used, portal_max) = self.portal_arena.vram_budget_bytes();
+        app.gpu_vram_usage = crate::platform::resources::ResourceUsage::new(
+            main_used.saturating_add(portal_used),
+            main_max.saturating_add(portal_max),
+        );
+
         let want_f2 = app.screenshot_requested;
         let want_prof = app.needs_profiler_screenshot();
         let want_thumb = app.uses_live_3d_scene()

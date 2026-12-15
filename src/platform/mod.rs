@@ -7,6 +7,7 @@ pub mod gpu_bridge;
 pub mod net;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod ota;
+pub mod resources;
 pub mod storage;
 pub mod storage_io;
 pub mod system;

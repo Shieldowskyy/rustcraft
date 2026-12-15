@@ -88,6 +88,33 @@ impl RustCraftApp {
                 self.quest_toast = self.pending_quest_toasts.pop_front().map(|id| (id, 5.5));
             }
         }
+        self.toast_manager.update(dt);
+        if self.resource_monitor.should_poll(dt) {
+            let gpu = crate::platform::resources::query_gpu_vram_usage().or(self.gpu_vram_usage);
+            let ram = crate::platform::resources::query_ram_usage().or_else(|| {
+                // Fallback for embedded targets without /proc/meminfo (e.g. PS Vita 180 MB user heap).
+                if self.ram_mb > 0.0 || self.cdram_mb > 0.0 {
+                    let gxm_ram_bytes = (self.ram_mb.max(0.0) as f64 * 1024.0 * 1024.0) as u64;
+                    let fb_bytes = (self.width * self.height * 4) as u64;
+                    let world_bytes = (self.world.chunks.len()
+                        * crate::platform::capabilities().chunk_voxel_ram_bytes)
+                        as u64;
+                    crate::platform::resources::ResourceUsage::new(
+                        gxm_ram_bytes
+                            .saturating_add(fb_bytes)
+                            .saturating_add(world_bytes),
+                        180 * 1024 * 1024,
+                    )
+                } else {
+                    None
+                }
+            });
+            let disk = crate::platform::resources::query_disk_usage(
+                &crate::platform::storage::saves_dir(),
+            );
+            self.resource_monitor
+                .evaluate(gpu, ram, disk, &mut self.toast_manager);
+        }
         self.renderer.total_time = self.total_time;
         self.renderer.chunk_anim = self.settings.chunk_anim;
         self.renderer.portal_fx = self.settings.portal_fx;
@@ -575,8 +602,10 @@ impl RustCraftApp {
             self.state,
             GameState::Paused | GameState::AchievementTree | GameState::Questbook
         );
+        let mut toast_stack = crate::ui::ToastStack::new(self.height);
         if self.settings.show_music_toast {
-            self.soundtrack.draw_toast(
+            self.soundtrack.draw_toast_into(
+                &mut toast_stack,
                 self.renderer.pixel_buffer_mut(),
                 self.width,
                 self.height,
@@ -584,6 +613,12 @@ impl RustCraftApp {
                 &self.audio,
             );
         }
+        self.toast_manager.draw_into(
+            &mut toast_stack,
+            self.renderer.pixel_buffer_mut(),
+            self.width,
+            self.height,
+        );
         if let Some((message, _, is_error)) = &self.multiplayer_toast {
             crate::ui::draw_multiplayer_toast(
                 self.renderer.pixel_buffer_mut(),

@@ -19,6 +19,10 @@ pub mod achievements;
 pub mod quests;
 pub mod widgets;
 
+pub use crate::features::ui::toasts::{
+    draw_toast_card_at, toast_smoothstep_alpha, ToastEntry, ToastManager, ToastSpec, ToastStack,
+    TOAST_GAP, TOAST_HEIGHT, TOAST_MARGIN, TOAST_WIDTH,
+};
 pub use widgets::{Button, ButtonVariant, Grid, HStack, Rect, TextInput, Toast, UiCanvas, VStack};
 
 pub use clipboard::{get_clipboard, set_clipboard};

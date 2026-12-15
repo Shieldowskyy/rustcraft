@@ -415,6 +415,19 @@ impl SoundtrackManager {
         is_paused: bool,
         audio: &AudioEngine,
     ) {
+        let mut stack = crate::features::ui::toasts::ToastStack::new(height);
+        self.draw_toast_into(&mut stack, buffer, width, height, is_paused, audio);
+    }
+
+    pub fn draw_toast_into(
+        &mut self,
+        stack: &mut crate::features::ui::toasts::ToastStack,
+        buffer: &mut [u32],
+        width: usize,
+        height: usize,
+        is_paused: bool,
+        audio: &AudioEngine,
+    ) {
         if let Some(ext) = &self.external_playback {
             let music_active = ext.playing;
             let progress = ext.playing.then_some(ext.progress.clamp(0.0, 1.0));
@@ -426,9 +439,11 @@ impl SoundtrackManager {
                 self.toast.category_name = ext.category.display_name().to_string();
                 self.toast.accent_color = ext.category.accent_color();
                 self.toast.visible = true;
-                self.toast.draw(buffer, width, height, true, progress, duration);
+                self.toast
+                    .draw_into(stack, buffer, width, height, true, progress, duration);
             } else {
-                self.toast.draw(buffer, width, height, false, progress, duration);
+                self.toast
+                    .draw_into(stack, buffer, width, height, false, progress, duration);
             }
             return;
         }
@@ -465,10 +480,26 @@ impl SoundtrackManager {
                 self.toast.visible = true;
             }
             if self.toast.visible {
-                self.toast.draw(buffer, width, height, true, progress, Some(self.current_duration_sec));
+                self.toast.draw_into(
+                    stack,
+                    buffer,
+                    width,
+                    height,
+                    true,
+                    progress,
+                    Some(self.current_duration_sec),
+                );
             }
         } else {
-            self.toast.draw(buffer, width, height, false, progress, Some(self.current_duration_sec));
+            self.toast.draw_into(
+                stack,
+                buffer,
+                width,
+                height,
+                false,
+                progress,
+                Some(self.current_duration_sec),
+            );
         }
     }
 

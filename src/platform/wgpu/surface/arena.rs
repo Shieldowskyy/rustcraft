@@ -411,6 +411,17 @@ impl ChunkVertexArena {
         self.key_to_slab.len()
     }
 
+    /// Returns `(used_bytes, max_budget_bytes)` across all slabs in this GPU vertex arena.
+    pub(super) fn vram_budget_bytes(&self) -> (u64, u64) {
+        let vert_bytes = size_of::<GpuVertex>() as u64;
+        let used_verts: u64 = self.slabs.iter().map(|s| s.allocator.used_end as u64).sum();
+        let max_verts = (self.slab_max_verts as u64).saturating_mul(self.max_slabs as u64);
+        (
+            used_verts.saturating_mul(vert_bytes),
+            max_verts.saturating_mul(vert_bytes),
+        )
+    }
+
     #[inline(always)]
     pub(super) fn contains_key(&self, key: &(i32, i32)) -> bool {
         self.key_to_slab.contains_key(key)
