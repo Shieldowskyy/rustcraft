@@ -337,6 +337,7 @@ pub struct ServerCore {
     pub block_changes: super::block_change::BlockChangeBus,
     pub audit: super::audit::AuditLog,
     pub selections: HashMap<u32, super::commands_region::PlayerSelection>,
+    pub edit_state: super::edit::EditState,
     pub scripts: Option<Box<crate::features::scripting::ScriptHost>>,
     pub(super) api_call_depth: u8,
     auto_save_accum: f32,
@@ -432,6 +433,7 @@ impl ServerCore {
             block_changes: super::block_change::BlockChangeBus::new(),
             audit,
             selections: HashMap::new(),
+            edit_state: super::edit::EditState::new(),
             scripts: Some(Box::new(crate::features::scripting::ScriptHost::new(
                 script_data_dir,
             ))),

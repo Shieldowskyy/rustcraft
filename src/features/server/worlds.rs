@@ -1248,7 +1248,7 @@ impl ServerCore {
         }
     }
 
-    fn invalidate_world_chunks_for_players(
+    pub(super) fn invalidate_world_chunks_for_players(
         &mut self,
         world_id: u16,
         env: DimensionId,

@@ -17,7 +17,9 @@ use super::core::{ServerCore, ServerOutgoing};
 use super::permissions::{command_required_level, PermissionLevel};
 
 pub(super) fn execute_command(core: &mut ServerCore, sender_id: Option<u32>, raw_line: &str) {
-    let trimmed = raw_line.trim().trim_start_matches('/');
+    let raw_trimmed = raw_line.trim();
+    let is_double_slash = raw_trimmed.starts_with("//");
+    let trimmed = raw_trimmed.trim_start_matches('/');
     let parts: Vec<&str> = trimmed.split_whitespace().collect();
     if parts.is_empty() {
         return;
@@ -72,6 +74,15 @@ pub(super) fn execute_command(core: &mut ServerCore, sender_id: Option<u32>, raw
         core.api_call_depth += 1;
         (script_cmd.handler)(core, &ctx);
         core.api_call_depth = core.api_call_depth.saturating_sub(1);
+        return;
+    }
+
+    if is_double_slash {
+        if caller_level < PermissionLevel::Admin {
+            core.send_system(sender_id, "You do not have permission to use WorldEdit commands.");
+            return;
+        }
+        super::edit::cmd_worldedit(core, sender_id, &command, args);
         return;
     }
 
@@ -269,6 +280,11 @@ pub(super) fn execute_command(core: &mut ServerCore, sender_id: Option<u32>, raw
         "world" => super::world_trim::cmd_world(core, sender_id, args),
         "rg" | "region" => super::commands_region::cmd_region(core, sender_id, args),
         "co" | "coreprotect" => super::audit::cmd_coreprotect(core, sender_id, args),
+        "we" | "worldedit" => {
+            let sub = args.first().map(|s| s.to_ascii_lowercase()).unwrap_or_default();
+            let rest = if args.len() > 1 { &args[1..] } else { &[] };
+            super::edit::cmd_worldedit(core, sender_id, &sub, rest);
+        }
         "stop" | "exit" | "quit" => {
             core.send_system(sender_id, "Initiating server shutdown...");
             core.emit(ServerOutgoing::RequestShutdown);

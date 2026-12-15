@@ -19,6 +19,7 @@ mod commands_mod;
 mod commands_region;
 mod commands_tpa;
 mod core;
+pub mod edit;
 mod entities;
 mod entities_audio;
 mod entities_arrows;
@@ -99,6 +100,7 @@ pub use command_help::{
 pub use command_parse::{parse_mob_kind, parse_time_value};
 pub use commands_region::PlayerSelection;
 pub use core::{AnticheatConfig, ServerCore, ServerCoreConfig, ServerOutgoing, ServerPlayer};
+pub use edit::{EditResult, EditState};
 pub use local_session::{LocalServerSession, LocalSessionEvent};
 pub use permissions::{gamemode_name, parse_gamemode, OpsStore, PermissionLevel};
 pub use persistence::{LevelMeta, WorldPersistence};
