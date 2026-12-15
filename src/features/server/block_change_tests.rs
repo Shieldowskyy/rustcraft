@@ -95,7 +95,7 @@ fn player_place_and_break_emit_exact_block_changes_and_track_chunk_edits() {
         .dim_map(DimensionId::Overworld)
         .get(&(0, 0))
         .unwrap();
-    assert_eq!(sc.player_edit_count, 2);
+    assert_eq!(sc.meta.player_edit_count, 2);
 }
 
 #[test]
@@ -207,5 +207,5 @@ fn explosion_and_fluid_flow_emit_environment_changes_without_marking_player_edit
         .dim_map(DimensionId::Overworld)
         .get(&(0, 0))
         .unwrap();
-    assert_eq!(sc.player_edit_count, 0);
+    assert_eq!(sc.meta.player_edit_count, 0);
 }

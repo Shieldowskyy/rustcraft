@@ -246,6 +246,20 @@ impl ScriptStore {
         Ok(saved)
     }
 
+    /// Zbiera brudne dane pluginów do zapisu asynchronicznego w wątku I/O (bez operacji dyskowych na wątku ticka).
+    pub fn take_dirty_snapshots(&mut self, dir: &Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+        let mut out = Vec::new();
+        for (id, store) in &mut self.plugins {
+            if !store.dirty {
+                continue;
+            }
+            let path = dir.join(format!("{id}.json"));
+            out.push((path, store.to_json().into_bytes()));
+            store.dirty = false;
+        }
+        out
+    }
+
     /// Wczytuje zapisane dane pluginu `<dir>/<plugin_id>.json`, jeśli plik istnieje.
     pub fn load_plugin_from_dir(&mut self, dir: &Path, plugin_id: &str) -> Result<bool, String> {
         let path = dir.join(format!("{}.json", plugin_id));

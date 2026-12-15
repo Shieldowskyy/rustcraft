@@ -7,6 +7,7 @@ RustCraft headless server, relay, and scripting DX CLI
 Usage:
   rustcraft-server --relay-server [--relay-port PORT]
   rustcraft-server --server [--port PORT] [--seed SEED]
+  rustcraft-server --migrate-world DIR
   rustcraft-server --test-script PATH [--plugin-dir DIR]... [--gamemode-dir DIR]
   rustcraft-server --emit-lua-types [PATH]
 ";
@@ -19,6 +20,9 @@ enum Mode {
     Server {
         port: u16,
         seed: u32,
+    },
+    MigrateWorld {
+        world_dir: PathBuf,
     },
     TestScript {
         script_path: PathBuf,
@@ -43,6 +47,7 @@ where
     let mut server_port = rustcraft::net::DEFAULT_SERVER_PORT;
     let mut seed = 0;
     let mut test_script: Option<PathBuf> = None;
+    let mut migrate_dir: Option<PathBuf> = None;
     let mut plugin_dirs: Vec<PathBuf> = Vec::new();
     let mut gamemode_dir: Option<PathBuf> = None;
     let mut types_output = PathBuf::from("types/rustcraft_api.lua");
@@ -58,6 +63,15 @@ where
                 if mode.replace("server").is_some() {
                     return Err("Choose only one primary mode.".to_string());
                 }
+            }
+            "--migrate-world" | "migrate-world" => {
+                if mode.replace("migrate-world").is_some() {
+                    return Err("Choose only one primary mode.".to_string());
+                }
+                let path = args
+                    .next()
+                    .ok_or_else(|| "--migrate-world requires a world directory path.".to_string())?;
+                migrate_dir = Some(PathBuf::from(path));
             }
             "--test-script" => {
                 if mode.replace("test-script").is_some() {
@@ -116,6 +130,9 @@ where
             port: server_port,
             seed,
         }),
+        Some("migrate-world") => Ok(Mode::MigrateWorld {
+            world_dir: migrate_dir.ok_or_else(|| USAGE.to_string())?,
+        }),
         Some("test-script") => Ok(Mode::TestScript {
             script_path: test_script.ok_or_else(|| USAGE.to_string())?,
             plugin_dirs,
@@ -156,6 +173,24 @@ fn main() -> ExitCode {
             rustcraft::core::build_info::print_startup_banner();
             rustcraft::net::run_dedicated_server(port, seed);
             ExitCode::SUCCESS
+        }
+        Ok(Mode::MigrateWorld { world_dir }) => {
+            match rustcraft::features::server::migrate_legacy_chunks_to_regions(&world_dir, true) {
+                Ok(stats) => {
+                    println!(
+                        "Migrated {} chunk(s) into {} .rcr region file(s) (removed {} legacy .rc file(s)) in {}",
+                        stats.migrated_chunks,
+                        stats.regions_written,
+                        stats.legacy_files_removed,
+                        world_dir.display()
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    eprintln!("World migration failed: {err}");
+                    ExitCode::FAILURE
+                }
+            }
         }
         Ok(Mode::TestScript {
             script_path,

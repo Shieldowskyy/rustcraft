@@ -5,18 +5,20 @@ use std::path::{Path, PathBuf};
 
 use crate::core::math::IVec3;
 use crate::features::net::protocol::{PortalFrameEntry, PortalLinkEntry, MAX_SYNCED_PORTALS};
+use crate::features::world::region_file::ChunkMeta;
 use crate::features::world::{
-    decode_chunk_payload, decode_world_entities, encode_chunk_payload, encode_world_entities,
-    save_path, ChestData, Chunk, DimensionId, FurnaceData, SavedWorldEntities, WeatherType, World,
-    WorldGeneratorType,
+    decode_world_entities, encode_world_entities, save_path, ChestData, Chunk, DimensionId,
+    FurnaceData, SavedWorldEntities, WeatherType, World, WorldGeneratorType,
 };
 
 use super::persistence_containers::{load_dir_containers, save_dir_containers};
+use super::persistence_regions::{
+    load_region_or_legacy_chunk, save_region_chunk_batch, save_single_region_chunk,
+    RegionBatchEntry,
+};
 use super::portals::portal_link_to_entry;
 
 const LEVEL_MAGIC: &[u8; 8] = b"RCWORLD1";
-const CHUNK_MAGIC_V1: &[u8; 6] = b"RCCHK1";
-const CHUNK_MAGIC: &[u8; 6] = b"RCCHK2";
 const PORTALS_MAGIC: &[u8; 6] = b"RCPRT1";
 const ENTITIES_FILE_MAGIC: &[u8; 6] = b"RCENT1";
 const PORTAL_FRAME_BYTES: usize = 1 + 5 * 4 + 1;
@@ -71,23 +73,25 @@ impl WorldPersistence {
         }
     }
 
-    pub fn load_chunk(&self, dim: DimensionId, cx: i32, cz: i32) -> Option<Chunk> {
+    pub fn directory_root(&self) -> Option<&Path> {
         match self {
-            Self::Directory(root) => {
-                let path = chunk_file_path(root, dim, cx, cz);
-                let bytes = std::fs::read(path).ok()?;
-                if bytes.len() <= CHUNK_MAGIC.len()
-                    || (&bytes[..CHUNK_MAGIC.len()] != CHUNK_MAGIC
-                        && &bytes[..CHUNK_MAGIC_V1.len()] != CHUNK_MAGIC_V1)
-                {
-                    return None;
-                }
-                let (blocks, biomes, fluid_meta) =
-                    decode_chunk_payload(&bytes[CHUNK_MAGIC.len()..]).ok()?;
-                let mut chunk = Chunk::new_with_biomes(cx, cz, blocks, biomes, true);
-                chunk.fluid_meta = fluid_meta.map(std::sync::Arc::new);
-                Some(chunk)
-            }
+            Self::Directory(root) => Some(root.as_path()),
+            Self::SaveSlot(_) | Self::Memory => None,
+        }
+    }
+
+    pub fn load_chunk(&self, dim: DimensionId, cx: i32, cz: i32) -> Option<Chunk> {
+        self.load_chunk_with_meta(dim, cx, cz).map(|(c, _)| c)
+    }
+
+    pub fn load_chunk_with_meta(
+        &self,
+        dim: DimensionId,
+        cx: i32,
+        cz: i32,
+    ) -> Option<(Chunk, ChunkMeta)> {
+        match self {
+            Self::Directory(root) => load_region_or_legacy_chunk(root, dim, cx, cz),
             Self::SaveSlot(_) | Self::Memory => None,
         }
     }
@@ -101,6 +105,7 @@ impl WorldPersistence {
             &chunk.biomes,
             chunk.fluid_meta.as_deref().map(Vec::as_slice),
             None,
+            ChunkMeta::default(),
         )
     }
 
@@ -113,22 +118,33 @@ impl WorldPersistence {
         biomes: &[u8; 256],
         fluid_meta: Option<&[u8]>,
         precompressed: Option<&[u8]>,
+        meta: ChunkMeta,
     ) -> Result<(), String> {
         match self {
-            Self::Directory(root) => {
-                let path = chunk_file_path(root, dim, cx, cz);
-                let encoded;
-                let payload = if let Some(cached) = precompressed {
-                    cached
-                } else {
-                    encoded = encode_chunk_payload(blocks, biomes, fluid_meta)?;
-                    &encoded
-                };
-                let mut bytes = Vec::with_capacity(CHUNK_MAGIC.len() + payload.len());
-                bytes.extend_from_slice(CHUNK_MAGIC);
-                bytes.extend_from_slice(payload);
-                atomic_write(&path, &bytes)
-            }
+            Self::Directory(root) => save_single_region_chunk(
+                root,
+                dim,
+                cx,
+                cz,
+                blocks,
+                biomes,
+                fluid_meta,
+                precompressed,
+                meta,
+            ),
+            Self::SaveSlot(_) | Self::Memory => Ok(()),
+        }
+    }
+
+    pub fn save_region_batch(
+        &self,
+        dim: DimensionId,
+        rx: i32,
+        rz: i32,
+        entries: &[RegionBatchEntry],
+    ) -> Result<(), String> {
+        match self {
+            Self::Directory(root) => save_region_chunk_batch(root, dim, rx, rz, entries),
             Self::SaveSlot(_) | Self::Memory => Ok(()),
         }
     }
@@ -305,14 +321,6 @@ fn save_dir_portals(
     atomic_write(path, &bytes)
 }
 
-fn chunk_file_path(root: &Path, dim: DimensionId, cx: i32, cz: i32) -> PathBuf {
-    let dir = match dim {
-        DimensionId::Overworld => "overworld",
-        DimensionId::Rether => "rether",
-    };
-    root.join(dir).join(format!("c.{cx}.{cz}.rc"))
-}
-
 fn load_dir_level_meta(path: &Path) -> Option<LevelMeta> {
     let bytes = std::fs::read(path).ok()?;
     if bytes.len() < 30 || &bytes[0..8] != LEVEL_MAGIC {
@@ -361,20 +369,8 @@ fn save_dir_level_meta(path: &Path, meta: &LevelMeta) -> Result<(), String> {
 }
 
 pub(super) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("Could not create '{}': {e}", parent.display()))?;
-    }
-    let tmp = path.with_extension("rc.tmp");
-    std::fs::write(&tmp, bytes).map_err(|e| format!("Could not write '{}': {e}", tmp.display()))?;
-    if let Err(err) = std::fs::rename(&tmp, path) {
-        let _ = std::fs::remove_file(path);
-        std::fs::rename(&tmp, path).map_err(|e2| {
-            let _ = std::fs::remove_file(&tmp);
-            format!("Could not rename '{}' -> '{}': {err} / {e2}", tmp.display(), path.display())
-        })?;
-    }
-    Ok(())
+    crate::platform::storage::write_file(path, bytes)
+        .map_err(|e| format!("Could not write '{}': {e}", path.display()))
 }
 
 #[cfg(test)]
@@ -551,6 +547,137 @@ mod tests {
         p.save_entities(&entities).unwrap();
         let loaded = p.load_entities();
         assert_eq!(loaded, entities);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn legacy_rc_chunks_fallback_read_and_migrate_into_rcr_regions() {
+        use crate::features::server::persistence_regions::{
+            legacy_chunk_file_path, migrate_legacy_chunks_to_regions, region_file_path,
+            LEGACY_CHUNK_MAGIC_V2,
+        };
+        use crate::features::world::encode_chunk_payload;
+
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "rustcraft_legacy_migrate_{}_{}",
+            std::process::id(),
+            unique
+        ));
+        let p = WorldPersistence::Directory(root.clone());
+
+        let mut legacy_chunk = Chunk::generate_for_dimension(
+            -2,
+            3,
+            777,
+            WorldGeneratorType::Superflat,
+            DimensionId::Overworld,
+        );
+        legacy_chunk.set_local(2, 10, 2, BlockId::Emerald);
+        let payload = encode_chunk_payload(
+            &legacy_chunk.blocks,
+            &legacy_chunk.biomes,
+            legacy_chunk.fluid_meta.as_deref().map(Vec::as_slice),
+        )
+        .unwrap();
+        let mut legacy_bytes = Vec::from(LEGACY_CHUNK_MAGIC_V2.as_slice());
+        legacy_bytes.extend_from_slice(&payload);
+        let legacy_path = legacy_chunk_file_path(&root, DimensionId::Overworld, -2, 3);
+        atomic_write(&legacy_path, &legacy_bytes).unwrap();
+
+        // Fallback read works even before running migration
+        let fallback_loaded = p.load_chunk(DimensionId::Overworld, -2, 3).unwrap();
+        assert_eq!(fallback_loaded.get_local(2, 10, 2), BlockId::Emerald);
+
+        // Migrate packs legacy .rc into .rcr and deletes the old .rc file
+        let stats = migrate_legacy_chunks_to_regions(&root, true).unwrap();
+        assert_eq!(stats.migrated_chunks, 1);
+        assert_eq!(stats.regions_written, 1);
+        assert_eq!(stats.legacy_files_removed, 1);
+        assert!(!legacy_path.exists());
+        assert!(region_file_path(&root, DimensionId::Overworld, -1, 0).exists());
+
+        let rcr_loaded = p.load_chunk(DimensionId::Overworld, -2, 3).unwrap();
+        assert_eq!(rcr_loaded.get_local(2, 10, 2), BlockId::Emerald);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn async_save_world_persists_chunk_meta_inhabited_ticks_and_containers() {
+        use crate::core::coords::WorldPos;
+        use crate::features::player::ItemStack;
+        use crate::features::server::{
+            BlockActor, ChangeCause, OpsStore, PermissionLevel, ServerCore, ServerCoreConfig,
+            WORLD_ID_OVERWORLD,
+        };
+
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "rustcraft_async_rcr_{}_{}",
+            std::process::id(),
+            unique
+        ));
+        let persistence = WorldPersistence::Directory(root.clone());
+        let mut cfg = ServerCoreConfig::default();
+        cfg.spawn_protection = 0;
+        cfg.default_gamemode = 1;
+
+        {
+            let mut core = ServerCore::new(
+                cfg.clone(),
+                OpsStore::memory(PermissionLevel::Owner),
+                persistence.clone(),
+            );
+            core.world.ensure_chunk_sync(DimensionId::Overworld, 0, 0);
+            core.on_player_join(1, "AsyncTester".to_string(), None, false, true, false, &[]);
+            core.tick(0.05);
+            core.tick(0.05);
+
+            assert!(core
+                .apply_block_change(
+                    WORLD_ID_OVERWORLD,
+                    WorldPos::new(4, 70, 4),
+                    BlockId::Chest,
+                    0,
+                    BlockActor::Player(1),
+                    ChangeCause::Place,
+                )
+                .is_applied());
+
+            let mut chest = ChestData::new();
+            chest.items[0] = Some(ItemStack::new(BlockId::DiamondBlock, 12));
+            core.sim
+                .chests
+                .insert((DimensionId::Overworld, IVec3::new(4, 70, 4)), chest);
+
+            let queued = core.save_world_async().unwrap();
+            assert!(queued >= 1);
+            core.world.flush_pending_saves().unwrap();
+        }
+
+        let (reloaded_chunk, meta) = persistence
+            .load_chunk_with_meta(DimensionId::Overworld, 0, 0)
+            .expect("chunk (0,0) should be persisted in .rcr");
+        assert_eq!(reloaded_chunk.get_local(4, 70, 4), BlockId::Chest);
+        assert!(meta.has_player_edits());
+        assert_eq!(meta.player_edit_count, 1);
+        assert!(meta.inhabited_ticks >= 2);
+
+        let (chests, _) = persistence.load_containers();
+        assert_eq!(
+            chests[&(DimensionId::Overworld, IVec3::new(4, 70, 4))].items[0]
+                .unwrap()
+                .count,
+            12
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }

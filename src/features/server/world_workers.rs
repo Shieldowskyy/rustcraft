@@ -1,17 +1,24 @@
 //! Pule wątków roboczych ładowania/generacji/kompresji `flate2` oraz zapisu chunków w tle dla `ServerWorld`.
 //! Wszystkie odgałęzienia wielowątkowości sterowane są przez `capabilities().supports_threads` bez użycia `#[cfg]`.
 
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
+use crate::core::math::IVec3;
+use crate::features::net::protocol::PortalLinkEntry;
+use crate::features::world::region_file::ChunkMeta;
 use crate::features::world::{
-    encode_chunk_payload, Chunk, DimensionId, WorldGeneratorType,
+    encode_chunk_payload, ChestData, Chunk, DimensionId, FurnaceData, SavedWorldEntities,
+    WorldGeneratorType,
 };
 use crate::platform::threading::{background_gen_thread_count, configure_worker_thread_affinity};
 use crate::platform::traits::capabilities;
 
 use super::persistence::{LevelMeta, WorldPersistence};
+use super::persistence_regions::RegionBatchEntry;
 
 const SAVE_QUEUE_CAPACITY: usize = 512;
 
@@ -38,6 +45,7 @@ pub(super) enum ChunkWorkerResult {
     Loaded {
         dim: DimensionId,
         chunk: Chunk,
+        meta: ChunkMeta,
         compressed: Option<Arc<Vec<u8>>>,
     },
     Compressed {
@@ -51,16 +59,54 @@ pub(super) enum ChunkWorkerResult {
 
 pub(super) enum SaveWorkerJob {
     LevelMeta(LevelMeta),
-    Chunk {
+    RegionBatch {
         dim: DimensionId,
-        cx: i32,
-        cz: i32,
-        blocks: Arc<Vec<u8>>,
-        biomes: Arc<[u8; 256]>,
-        fluid_meta: Option<Arc<Vec<u8>>>,
-        precompressed: Option<Arc<Vec<u8>>>,
+        rx: i32,
+        rz: i32,
+        entries: Vec<RegionBatchEntry>,
     },
+    Portals {
+        next_portal_id: u32,
+        entries: Vec<PortalLinkEntry>,
+    },
+    Containers {
+        chests: HashMap<(DimensionId, IVec3), ChestData>,
+        furnaces: HashMap<(DimensionId, IVec3), FurnaceData>,
+    },
+    Entities(SavedWorldEntities),
+    AtomicFiles(Vec<(PathBuf, Vec<u8>)>),
     Flush(Sender<Result<(), String>>),
+}
+
+impl SaveWorkerJob {
+    pub(super) fn execute(&self, persistence: &WorldPersistence) -> Result<(), String> {
+        match self {
+            Self::LevelMeta(meta) => persistence.save_level_meta(meta),
+            Self::RegionBatch {
+                dim,
+                rx,
+                rz,
+                entries,
+            } => persistence.save_region_batch(*dim, *rx, *rz, entries),
+            Self::Portals {
+                next_portal_id,
+                entries,
+            } => persistence.save_portals(*next_portal_id, entries),
+            Self::Containers { chests, furnaces } => {
+                persistence.save_containers(chests, furnaces)
+            }
+            Self::Entities(entities) => persistence.save_entities(entities),
+            Self::AtomicFiles(files) => {
+                for (path, bytes) in files {
+                    crate::platform::storage::write_file(path, bytes).map_err(|e| {
+                        format!("failed to write '{}': {e}", path.display())
+                    })?;
+                }
+                Ok(())
+            }
+            Self::Flush(_) => Ok(()),
+        }
+    }
 }
 
 pub(super) struct WorldWorkerPool {
@@ -105,15 +151,18 @@ impl WorldWorkerPool {
                                 seed,
                                 generator_type,
                             } => {
-                                let chunk = load_persistence
-                                    .load_chunk(dim, cx, cz)
+                                let (chunk, meta) = load_persistence
+                                    .load_chunk_with_meta(dim, cx, cz)
                                     .unwrap_or_else(|| {
-                                        Chunk::generate_for_dimension(
-                                            cx,
-                                            cz,
-                                            seed,
-                                            generator_type,
-                                            dim,
+                                        (
+                                            Chunk::generate_for_dimension(
+                                                cx,
+                                                cz,
+                                                seed,
+                                                generator_type,
+                                                dim,
+                                            ),
+                                            ChunkMeta::default(),
                                         )
                                     });
                                 // DLACZEGO: Singleplayer (`SaveSlot` / `Memory`) streams chunks
@@ -143,6 +192,7 @@ impl WorldWorkerPool {
                                 Some(ChunkWorkerResult::Loaded {
                                     dim,
                                     chunk,
+                                    meta,
                                     compressed,
                                 })
                             }
@@ -198,54 +248,18 @@ impl WorldWorkerPool {
                 configure_worker_thread_affinity(num_threads, false);
                 let mut pending_err: Option<String> = None;
                 while let Ok(job) = save_rx.recv() {
-                    match job {
-                        SaveWorkerJob::LevelMeta(meta) => {
-                            if let Err(err) = save_persistence.save_level_meta(&meta) {
-                                crate::server_error!(
-                                    "[SERVER] Background save_level_meta failed: {}",
-                                    err
-                                );
-                                if pending_err.is_none() {
-                                    pending_err = Some(err);
-                                }
-                            }
-                        }
-                        SaveWorkerJob::Chunk {
-                            dim,
-                            cx,
-                            cz,
-                            blocks,
-                            biomes,
-                            fluid_meta,
-                            precompressed,
-                        } => {
-                            if let Err(err) = save_persistence.save_chunk_parts(
-                                dim,
-                                cx,
-                                cz,
-                                &blocks,
-                                &biomes,
-                                fluid_meta.as_deref().map(Vec::as_slice),
-                                precompressed.as_deref().map(Vec::as_slice),
-                            ) {
-                                crate::server_error!(
-                                    "[SERVER] Background save_chunk ({}, {}, {:?}) failed: {}",
-                                    cx,
-                                    cz,
-                                    dim,
-                                    err
-                                );
-                                if pending_err.is_none() {
-                                    pending_err = Some(err);
-                                }
-                            }
-                        }
-                        SaveWorkerJob::Flush(ack_tx) => {
-                            let res = match pending_err.take() {
-                                Some(err) => Err(err),
-                                None => Ok(()),
-                            };
-                            let _ = ack_tx.send(res);
+                    if let SaveWorkerJob::Flush(ack_tx) = job {
+                        let res = match pending_err.take() {
+                            Some(err) => Err(err),
+                            None => Ok(()),
+                        };
+                        let _ = ack_tx.send(res);
+                        continue;
+                    }
+                    if let Err(err) = job.execute(&save_persistence) {
+                        crate::server_error!("[SERVER] Background save job failed: {}", err);
+                        if pending_err.is_none() {
+                            pending_err = Some(err);
                         }
                     }
                 }

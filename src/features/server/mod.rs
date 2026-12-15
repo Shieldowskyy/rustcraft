@@ -45,6 +45,7 @@ mod packet_dispatch;
 mod permissions;
 mod persistence;
 mod persistence_containers;
+mod persistence_regions;
 mod player_state;
 #[cfg(test)]
 mod player_state_tests;
@@ -94,6 +95,9 @@ pub use core::{AnticheatConfig, ServerCore, ServerCoreConfig, ServerOutgoing, Se
 pub use local_session::{LocalServerSession, LocalSessionEvent};
 pub use permissions::{gamemode_name, parse_gamemode, OpsStore, PermissionLevel};
 pub use persistence::{LevelMeta, WorldPersistence};
+pub use persistence_regions::{
+    dim_dir_name, migrate_legacy_chunks_to_regions, region_dir_path, region_file_path, MigrateStats,
+};
 pub use portals::{portal_link_from_entry, portal_link_to_entry};
 pub use replication::{PlayerDirty, Replicated, ReplicationHub, WorldDirty};
 pub use world_store::{ServerChunk, ServerWorld};

@@ -54,6 +54,27 @@ pub(super) fn tick_chunk_streaming(core: &mut ServerCore) {
     let do_unload_sweep = core.world.tick_counter % 200 == 0;
     let player_ids: Vec<u32> = core.players.keys().copied().collect();
     let mut all_needed: HashSet<(DimensionId, i32, i32)> = HashSet::new();
+    let mut inhabited: HashSet<(DimensionId, i32, i32)> = HashSet::new();
+    for p in core.players.values() {
+        if p.world_id <= 1 && p.gamemode != 3 && !p.is_dead {
+            let pdim = DimensionId::from_u8(p.dimension);
+            let pcx = (p.x.floor() as i32) >> 4;
+            let pcz = (p.z.floor() as i32) >> 4;
+            for dz in -1..=1 {
+                for dx in -1..=1 {
+                    inhabited.insert((pdim, pcx + dx, pcz + dz));
+                }
+            }
+        }
+    }
+    for (dim, cx, cz) in inhabited {
+        if let Some(sc) = core.world.dim_map_mut(dim).get_mut(&(cx, cz)) {
+            sc.meta.inhabited_ticks = sc.meta.inhabited_ticks.saturating_add(1);
+            if sc.meta.inhabited_ticks % 200 == 0 {
+                sc.dirty_disk = true;
+            }
+        }
+    }
     // Keep single-threaded fallback budget at 1 chunk/tick to prevent 100ms+ UI freezes if workers are unavailable.
     let mut sync_budget = if crate::platform::capabilities().supports_threads {
         4usize

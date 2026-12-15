@@ -5,25 +5,25 @@ use std::sync::Arc;
 
 use crate::core::math::IVec3;
 use crate::features::blocks::BlockId;
+use crate::features::world::region_file::{region_coords, ChunkFlags, ChunkMeta};
 use crate::features::world::{
     encode_chunk_payload, Chunk, DimensionId, World, WorldGeneratorType, CHUNK_SIZE_Y,
 };
 
 use super::persistence::{LevelMeta, WorldPersistence};
+use super::persistence_regions::RegionBatchEntry;
 use super::world_workers::{ChunkWorkerJob, ChunkWorkerResult, SaveWorkerJob, WorldWorkerPool};
 
 const MAX_SYNC_CHUNK_SAVES_PER_TICK: usize = 4;
 
 pub struct ServerChunk {
     pub chunk: Chunk,
+    pub meta: ChunkMeta,
     pub dirty_disk: bool,
     pub compressed_cache: Option<Arc<Vec<u8>>>,
     pub(super) compress_pending: bool,
     pub(super) edit_seq: u64,
     pub last_used_tick: u64,
-    pub inhabited_ticks: u64,
-    pub last_player_edit_tick: u64,
-    pub player_edit_count: u32,
 }
 
 impl ServerChunk {
@@ -37,16 +37,28 @@ impl ServerChunk {
         tick: u64,
         compressed_cache: Option<Arc<Vec<u8>>>,
     ) -> Self {
+        let meta = ChunkMeta {
+            created_tick: tick,
+            ..ChunkMeta::default()
+        };
+        Self::from_chunk_with_meta(chunk, meta, dirty_disk, tick, compressed_cache)
+    }
+
+    pub fn from_chunk_with_meta(
+        chunk: Chunk,
+        meta: ChunkMeta,
+        dirty_disk: bool,
+        tick: u64,
+        compressed_cache: Option<Arc<Vec<u8>>>,
+    ) -> Self {
         Self {
             chunk,
+            meta,
             dirty_disk,
             compressed_cache,
             compress_pending: false,
             edit_seq: 0,
             last_used_tick: tick,
-            inhabited_ticks: 0,
-            last_player_edit_tick: 0,
-            player_edit_count: 0,
         }
     }
 }
@@ -199,14 +211,22 @@ impl ServerWorld {
         let exists = self.dim_map(dim).contains_key(&(cx, cz));
         if !exists {
             self.pending_gen.remove(&(dim, cx, cz));
-            let chunk = self
+            let (chunk, meta) = self
                 .persistence
-                .load_chunk(dim, cx, cz)
+                .load_chunk_with_meta(dim, cx, cz)
                 .unwrap_or_else(|| {
-                    Chunk::generate_for_dimension(cx, cz, self.seed, self.generator_type, dim)
+                    (
+                        Chunk::generate_for_dimension(cx, cz, self.seed, self.generator_type, dim),
+                        ChunkMeta {
+                            created_tick: tick,
+                            ..ChunkMeta::default()
+                        },
+                    )
                 });
-            self.dim_map_mut(dim)
-                .insert((cx, cz), ServerChunk::from_chunk(chunk, false, tick));
+            self.dim_map_mut(dim).insert(
+                (cx, cz),
+                ServerChunk::from_chunk_with_meta(chunk, meta, false, tick, None),
+            );
         }
         let sc = self.dim_map_mut(dim).get_mut(&(cx, cz)).unwrap();
         sc.last_used_tick = tick;
@@ -240,10 +260,12 @@ impl ServerWorld {
             }
             return false;
         }
-        if let Some(chunk) = self.persistence.load_chunk(dim, cx, cz) {
+        if let Some((chunk, meta)) = self.persistence.load_chunk_with_meta(dim, cx, cz) {
             self.pending_gen.remove(&(dim, cx, cz));
-            self.dim_map_mut(dim)
-                .insert((cx, cz), ServerChunk::from_chunk(chunk, false, tick));
+            self.dim_map_mut(dim).insert(
+                (cx, cz),
+                ServerChunk::from_chunk_with_meta(chunk, meta, false, tick, None),
+            );
             return true;
         }
         if crate::platform::threading::has_external_chunk_workers() {
@@ -299,12 +321,17 @@ impl ServerWorld {
                 ChunkWorkerResult::Loaded {
                     dim,
                     chunk,
+                    meta,
                     compressed,
                 } => {
                     let key = (chunk.cx, chunk.cz);
                     self.pending_gen.remove(&(dim, key.0, key.1));
                     self.dim_map_mut(dim).entry(key).or_insert_with(|| {
-                        ServerChunk::from_chunk_with_cache(chunk, false, tick, compressed)
+                        let mut eff_meta = meta;
+                        if eff_meta.created_tick == 0 {
+                            eff_meta.created_tick = tick;
+                        }
+                        ServerChunk::from_chunk_with_meta(chunk, eff_meta, false, tick, compressed)
                     });
                 }
                 ChunkWorkerResult::Compressed {
@@ -376,8 +403,9 @@ impl ServerWorld {
             sc.edit_seq = sc.edit_seq.wrapping_add(1);
             sc.last_used_tick = tick;
             if player_edit {
-                sc.last_player_edit_tick = edit_tick.max(1);
-                sc.player_edit_count = sc.player_edit_count.saturating_add(1);
+                sc.meta.last_player_edit_tick = edit_tick.max(1);
+                sc.meta.player_edit_count = sc.meta.player_edit_count.saturating_add(1);
+                sc.meta.flags.insert(ChunkFlags::PLAYER_EDITED);
             }
         }
         Some((old_block, old_meta))
@@ -516,6 +544,28 @@ impl ServerWorld {
         ))
     }
 
+    pub(super) fn enqueue_aux_save(
+        &self,
+        job: SaveWorkerJob,
+        flush_all: bool,
+    ) -> Result<(), String> {
+        if self.workers.is_threaded() {
+            if flush_all {
+                if !self.workers.enqueue_save_blocking(job) {
+                    return Err("Background save worker disconnected".to_string());
+                }
+            } else if let Err(deferred) = self.workers.try_enqueue_save(job) {
+                // Queue temporarily saturated: block briefly on worker channel rather than dropping state.
+                if !self.workers.enqueue_save_blocking(deferred) {
+                    return Err("Background save worker disconnected".to_string());
+                }
+            }
+            Ok(())
+        } else {
+            job.execute(&self.persistence)
+        }
+    }
+
     pub fn save_dirty_async(&mut self, meta: &LevelMeta) -> Result<usize, String> {
         self.save_dirty_inner(meta, false)
     }
@@ -525,6 +575,7 @@ impl ServerWorld {
     }
 
     fn save_dirty_inner(&mut self, meta: &LevelMeta, flush_all: bool) -> Result<usize, String> {
+        let save_tick = self.tick_counter;
         if self.workers.is_threaded() {
             let meta_job = SaveWorkerJob::LevelMeta(meta.clone());
             if flush_all {
@@ -539,24 +590,46 @@ impl ServerWorld {
                 (DimensionId::Overworld, &mut self.overworld),
                 (DimensionId::Rether, &mut self.rether),
             ] {
+                let mut batches: HashMap<(i32, i32), Vec<(i32, i32, RegionBatchEntry)>> =
+                    HashMap::new();
                 for (&(cx, cz), sc) in map.iter_mut() {
                     if !sc.dirty_disk {
                         continue;
                     }
-                    let job = Self::chunk_save_job(dim, cx, cz, sc);
+                    sc.meta.last_save_tick = save_tick;
+                    let entry = Self::region_batch_entry(cx, cz, sc);
+                    batches.entry(region_coords(cx, cz)).or_default().push((cx, cz, entry));
+                }
+                for ((rx, rz), items) in batches {
+                    let count = items.len();
+                    let coords: Vec<(i32, i32)> = items.iter().map(|&(cx, cz, _)| (cx, cz)).collect();
+                    let entries: Vec<RegionBatchEntry> =
+                        items.into_iter().map(|(_, _, e)| e).collect();
+                    let job = SaveWorkerJob::RegionBatch {
+                        dim,
+                        rx,
+                        rz,
+                        entries,
+                    };
                     if flush_all {
-                        if !self.workers.enqueue_save_blocking(job) {
-                            self.persistence.save_chunk(dim, &sc.chunk)?;
+                        if let Err(fallback_job) = self.workers.try_enqueue_save(job) {
+                            if !self.workers.enqueue_save_blocking(fallback_job) {
+                                return Err("Background save worker disconnected".to_string());
+                            }
                         }
                     } else if self.workers.try_enqueue_save(job).is_err() {
                         crate::server_warn!(
-                            "[SERVER] Background chunk save queue full after queuing {} chunks; deferring remaining dirty chunks",
+                            "[SERVER] Background region save queue full after queuing {} chunks; deferring remaining regions",
                             queued
                         );
                         return Ok(queued);
                     }
-                    sc.dirty_disk = false;
-                    queued += 1;
+                    for key in coords {
+                        if let Some(sc) = map.get_mut(&key) {
+                            sc.dirty_disk = false;
+                        }
+                    }
+                    queued += count;
                 }
             }
             if flush_all {
@@ -571,9 +644,12 @@ impl ServerWorld {
             (DimensionId::Overworld, &mut self.overworld),
             (DimensionId::Rether, &mut self.rether),
         ] {
-            for sc in map.values_mut() {
+            for (&(cx, cz), sc) in map.iter_mut() {
                 if sc.dirty_disk {
-                    self.persistence.save_chunk(dim, &sc.chunk)?;
+                    sc.meta.last_save_tick = save_tick;
+                    let entry = Self::region_batch_entry(cx, cz, sc);
+                    let (rx, rz) = region_coords(cx, cz);
+                    self.persistence.save_region_batch(dim, rx, rz, &[entry])?;
                     sc.dirty_disk = false;
                     saved += 1;
                     if !flush_all && saved >= MAX_SYNC_CHUNK_SAVES_PER_TICK {
@@ -585,15 +661,15 @@ impl ServerWorld {
         Ok(saved)
     }
 
-    fn chunk_save_job(dim: DimensionId, cx: i32, cz: i32, sc: &ServerChunk) -> SaveWorkerJob {
-        SaveWorkerJob::Chunk {
-            dim,
+    fn region_batch_entry(cx: i32, cz: i32, sc: &ServerChunk) -> RegionBatchEntry {
+        RegionBatchEntry {
             cx,
             cz,
             blocks: Arc::clone(&sc.chunk.blocks),
             biomes: Arc::clone(&sc.chunk.biomes),
             fluid_meta: sc.chunk.fluid_meta.as_ref().map(Arc::clone),
             precompressed: sc.compressed_cache.as_ref().map(Arc::clone),
+            meta: sc.meta,
         }
     }
 
@@ -607,6 +683,7 @@ impl ServerWorld {
         idle_ticks: u64,
     ) -> usize {
         let cutoff = self.tick_counter.saturating_sub(idle_ticks);
+        let save_tick = self.tick_counter;
         let persistence = self.persistence.clone();
         let workers = &self.workers;
         let supports_chunk_disk = matches!(persistence, WorldPersistence::Directory(_));
@@ -615,6 +692,7 @@ impl ServerWorld {
             (DimensionId::Overworld, &mut self.overworld),
             (DimensionId::Rether, &mut self.rether),
         ] {
+            let mut dirty_batches: HashMap<(i32, i32), Vec<RegionBatchEntry>> = HashMap::new();
             map.retain(|&(cx, cz), sc| {
                 if active_chunks.contains(&(dim, cx, cz)) || sc.last_used_tick > cutoff {
                     return true;
@@ -626,30 +704,34 @@ impl ServerWorld {
                     return true;
                 }
                 if sc.dirty_disk {
-                    let job = SaveWorkerJob::Chunk {
-                        dim,
-                        cx,
-                        cz,
-                        blocks: Arc::clone(&sc.chunk.blocks),
-                        biomes: Arc::clone(&sc.chunk.biomes),
-                        fluid_meta: sc.chunk.fluid_meta.as_ref().map(Arc::clone),
-                        precompressed: sc.compressed_cache.as_ref().map(Arc::clone),
-                    };
-                    if workers.try_enqueue_save(job).is_err() {
-                        if let Err(err) = persistence.save_chunk(dim, &sc.chunk) {
-                            crate::server_error!(
-                                "[SERVER] Failed to save unloaded dirty chunk ({}, {}, {:?}): {}",
-                                cx,
-                                cz,
-                                dim,
-                                err
-                            );
-                        }
-                    }
+                    sc.meta.last_save_tick = save_tick;
+                    dirty_batches
+                        .entry(region_coords(cx, cz))
+                        .or_default()
+                        .push(Self::region_batch_entry(cx, cz, sc));
                 }
                 unloaded += 1;
                 false
             });
+            for ((rx, rz), entries) in dirty_batches {
+                let job = SaveWorkerJob::RegionBatch {
+                    dim,
+                    rx,
+                    rz,
+                    entries,
+                };
+                if let Err(fallback_job) = workers.try_enqueue_save(job) {
+                    if let Err(err) = fallback_job.execute(&persistence) {
+                        crate::server_error!(
+                            "[SERVER] Failed to save unloaded region ({}, {}, {:?}): {}",
+                            rx,
+                            rz,
+                            dim,
+                            err
+                        );
+                    }
+                }
+            }
         }
         unloaded
     }

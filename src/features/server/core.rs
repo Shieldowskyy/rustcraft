@@ -450,47 +450,53 @@ impl ServerCore {
     }
 
     pub fn save_world_async(&mut self) -> Result<usize, String> {
-        let meta = self.level_meta();
-        if self.portals_dirty {
-            let entries: Vec<PortalLinkEntry> =
-                self.portals.iter().map(portal_link_to_entry).collect();
-            self.world
-                .persistence
-                .save_portals(self.next_portal_id, &entries)?;
-            self.portals_dirty = false;
-        }
-        self.world
-            .persistence
-            .save_containers(&self.sim.chests, &self.sim.furnaces)?;
-        let saved_entities = self.entities.to_saved_entities();
-        self.world.persistence.save_entities(&saved_entities)?;
-        if let Some(host) = self.scripts.as_mut() {
-            let _ = host.save_stores();
-        }
-        self.world.save_dirty_async(&meta)
+        self.save_world_inner(false)
     }
 
     pub fn save_world(&mut self) -> Result<usize, String> {
+        self.save_world_inner(true)
+    }
+
+    fn save_world_inner(&mut self, flush_all: bool) -> Result<usize, String> {
+        use super::world_workers::SaveWorkerJob;
+
         let meta = self.level_meta();
         if self.portals_dirty {
             let entries: Vec<PortalLinkEntry> =
                 self.portals.iter().map(portal_link_to_entry).collect();
-            self.world
-                .persistence
-                .save_portals(self.next_portal_id, &entries)?;
+            self.world.enqueue_aux_save(
+                SaveWorkerJob::Portals {
+                    next_portal_id: self.next_portal_id,
+                    entries,
+                },
+                flush_all,
+            )?;
             self.portals_dirty = false;
         }
-        self.world
-            .persistence
-            .save_containers(&self.sim.chests, &self.sim.furnaces)?;
+        self.world.enqueue_aux_save(
+            SaveWorkerJob::Containers {
+                chests: self.sim.chests.clone(),
+                furnaces: self.sim.furnaces.clone(),
+            },
+            flush_all,
+        )?;
         let saved_entities = self.entities.to_saved_entities();
-        self.world.persistence.save_entities(&saved_entities)?;
+        self.world
+            .enqueue_aux_save(SaveWorkerJob::Entities(saved_entities), flush_all)?;
         if let Some(host) = self.scripts.as_mut() {
-            let _ = host.save_stores();
+            let files = host.take_dirty_store_files();
+            if !files.is_empty() {
+                self.world
+                    .enqueue_aux_save(SaveWorkerJob::AtomicFiles(files), flush_all)?;
+            }
         }
-        let saved = self.world.save_dirty(&meta)?;
-        self.world.flush_pending_saves()?;
-        Ok(saved)
+        if flush_all {
+            let saved = self.world.save_dirty(&meta)?;
+            self.world.flush_pending_saves()?;
+            Ok(saved)
+        } else {
+            self.world.save_dirty_async(&meta)
+        }
     }
 
     pub fn load_script_package(

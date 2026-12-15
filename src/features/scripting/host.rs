@@ -181,6 +181,14 @@ impl ScriptHost {
         self.store.save_dirty_to_dir(&dir)
     }
 
+    /// Zwraca zserializowane w RAM pliki brudnych store'ów Lua do zapisu w tle przez `SaveWorkerJob::AtomicFiles`.
+    pub fn take_dirty_store_files(&mut self) -> Vec<(PathBuf, Vec<u8>)> {
+        let Some(dir) = self.data_dir.as_deref() else {
+            return Vec::new();
+        };
+        self.store.take_dirty_snapshots(dir)
+    }
+
     pub fn list_summaries(&self) -> Vec<PluginSummary> {
         self.plugins
             .iter()
