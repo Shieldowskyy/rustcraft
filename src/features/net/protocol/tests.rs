@@ -79,6 +79,7 @@ fn test_client_packets_roundtrip() {
         },
     });
     assert_client_roundtrip(ClientPacket::ViewDistance { chunks: 10 });
+    assert_client_roundtrip(ClientPacket::ViewDistance { chunks: 512 });
     assert_client_roundtrip(ClientPacket::PortalIgniteRequest {
         dimension: 0,
         x: 12,

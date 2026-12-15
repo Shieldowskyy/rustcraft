@@ -416,12 +416,12 @@ impl WgpuSurfaceRenderer {
         if has_mdi {
             cullers.push(GpuFrustumCuller::new(&device, has_mdi_count));
         }
-        // Up to 12 slabs * 256 MB = 3 GB VRAM for massive render distances (RD 64-128),
-        // with automatic farthest-chunk eviction if all slabs fill up.
-        let chunk_arena = ChunkVertexArena::new(&device, max_buffer_size, 12);
+        // Up to 24 slabs * 256 MB = 6 GB VRAM (allocated lazily from 12 MB) for extreme render
+        // distances (RD 64-512), with automatic farthest-chunk eviction if all slabs fill up.
+        let chunk_arena = ChunkVertexArena::new(&device, max_buffer_size, 24);
         // DLACZEGO: `portal_arena` swaps roles with `chunk_arena` on seamless portal crossings, so
         // it must share the same slab limit (slab 0 starts lazily at 12 MB until actually needed).
-        let portal_arena = ChunkVertexArena::new(&device, max_buffer_size, 12);
+        let portal_arena = ChunkVertexArena::new(&device, max_buffer_size, 24);
 
         let mode_tag = if has_mdi_count {
             "Direct + GPU Cull/MDIC"

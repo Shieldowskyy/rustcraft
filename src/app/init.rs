@@ -102,7 +102,8 @@ impl RustCraftApp {
             "APP",
             "[Step 4/5] Initializing camera, player & UI layout..."
         );
-        let camera = Camera::new(start_player_pos);
+        let mut camera = Camera::new(start_player_pos);
+        camera.set_far_plane_for_render_distance(settings.render_distance);
 
         let mut player = Player::new();
         player.gamemode = GameMode::Survival;

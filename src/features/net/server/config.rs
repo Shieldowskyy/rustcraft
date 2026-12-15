@@ -307,7 +307,7 @@ impl ServerConfig {
             allow_back_command: self.allow_back_command,
             allow_tpa_command: self.allow_tpa_command,
             difficulty: self.difficulty.clone(),
-            view_distance: self.view_distance.clamp(2, 128) as u8,
+            view_distance: self.view_distance.clamp(2, 512) as u16,
             spawn_pos: self.spawn_pos,
             spawn_protection: self.spawn_protection,
             spawn_protection_pvp: self.spawn_protection_pvp,

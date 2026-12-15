@@ -12,6 +12,7 @@ pub struct Camera {
     pub pitch: f32,
     pub fov_y: f32,
     pub roll: f32,
+    pub far_plane: f32,
 }
 
 impl Camera {
@@ -22,7 +23,21 @@ impl Camera {
             pitch: 0.0,
             fov_y: 70.0_f32.to_radians(),
             roll: 0.0,
+            far_plane: 4096.0,
         }
+    }
+
+    /// Computes the camera far clip distance needed to keep terrain unclipped at `render_distance`.
+    #[inline]
+    pub fn far_plane_for_render_distance(render_distance: i32) -> f32 {
+        // DLACZEGO: Przy RD 512 (8192 bloki, przekątna ~11585) stałe far=4096 ucinałoby odległe chunki,
+        // a przy małych RD mniejszy far poprawia precyzję bufora głębi.
+        (render_distance.max(2) as f32 * 16.0 * 1.5).clamp(512.0, 16384.0)
+    }
+
+    #[inline]
+    pub fn set_far_plane_for_render_distance(&mut self, render_distance: i32) {
+        self.far_plane = Self::far_plane_for_render_distance(render_distance);
     }
 
     pub fn rotate(&mut self, dyaw: f32, dpitch: f32) {
@@ -86,7 +101,7 @@ impl Camera {
         } else {
             self.fov_y
         };
-        Mat4::perspective(effective_fov_y, aspect, 0.05, 4096.0)
+        Mat4::perspective(effective_fov_y, aspect, 0.05, self.far_plane)
     }
 }
 
@@ -94,6 +109,17 @@ impl Camera {
 mod tests {
     use super::Camera;
     use crate::core::math::Vec3;
+
+    #[test]
+    fn far_plane_scales_for_512_chunk_render_distance() {
+        let mut cam = Camera::new(Vec3::zero());
+        cam.set_far_plane_for_render_distance(512);
+        assert!(cam.far_plane >= 512.0 * 16.0 * 1.4, "far_plane={} must cover 512 chunks", cam.far_plane);
+        let proj = cam.projection_matrix(16.0 / 9.0);
+        let p = proj.transform_point(Vec3::new(0.0, 0.0, -8192.0));
+        let ndc_z = p[2] / p[3];
+        assert!(ndc_z >= -1.0 && ndc_z <= 1.0, "ndc_z={ndc_z} clipped at 8192 blocks");
+    }
 
     #[test]
     fn portrait_aspect_widens_vertical_fov_while_landscape_preserves_fov_y() {

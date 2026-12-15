@@ -68,7 +68,13 @@ impl RustCraftApp {
         self.entity_light_cache.begin_frame();
         let aspect = self.width as f32 / self.height as f32;
 
-        if (self.camera.fov_y - self.last_fov).abs() > 0.0001
+        let desired_far = Camera::far_plane_for_render_distance(self.settings.render_distance);
+        let far_changed = (self.camera.far_plane - desired_far).abs() > 0.5;
+        if far_changed {
+            self.camera.far_plane = desired_far;
+        }
+        if far_changed
+            || (self.camera.fov_y - self.last_fov).abs() > 0.0001
             || (aspect - self.last_aspect).abs() > 0.0001
         {
             self.last_fov = self.camera.fov_y;

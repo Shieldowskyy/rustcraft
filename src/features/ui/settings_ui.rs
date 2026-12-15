@@ -631,7 +631,7 @@ mod tests {
     fn longest_settings_labels_never_overlap_arrows_or_boxes_in_en_and_pl() {
         let prev_lang = current_language();
         let mut settings = GameSettings::default();
-        settings.render_distance = 128;
+        settings.render_distance = 512;
         settings.leaf_quality = LeafQuality::Far;
         settings.fov_deg = 110.0;
         settings.brightness = 0.0;

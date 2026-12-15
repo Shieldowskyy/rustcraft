@@ -54,6 +54,7 @@ pub(super) fn tick_chunk_streaming(core: &mut ServerCore) {
     let do_unload_sweep = core.world.tick_counter % 200 == 0;
     let player_ids: Vec<u32> = core.players.keys().copied().collect();
     let mut all_needed: HashSet<(DimensionId, i32, i32)> = HashSet::new();
+    let mut active_regions: Vec<(DimensionId, i32, i32, i64)> = Vec::new();
     let mut inhabited: HashSet<(DimensionId, i32, i32)> = HashSet::new();
     for p in core.players.values() {
         if p.world_id <= 1 && p.gamemode != 3 && !p.is_dead {
@@ -123,13 +124,17 @@ pub(super) fn tick_chunk_streaming(core: &mut ServerCore) {
             }
         }
 
-        let retain_sq = (eff_r + UNLOAD_HYSTERESIS) * (eff_r + UNLOAD_HYSTERESIS);
+        let retain_r = (eff_r + UNLOAD_HYSTERESIS) as i64;
+        let retain_sq = retain_r * retain_r;
+        if do_unload_sweep && is_base_world {
+            active_regions.push((pdim, px, pz, retain_sq));
+        }
         let portal_retain_r = PORTAL_PRESTREAM_RADIUS + UNLOAD_HYSTERESIS;
         let portal_retain_sq = portal_retain_r * portal_retain_r;
         let mut to_unload = Vec::new();
         for &(dim, cx, cz) in &current_loaded {
-            let dx = cx - px;
-            let dz = cz - pz;
+            let dx = (cx - px) as i64;
+            let dz = (cz - pz) as i64;
             let keep_main = dim == pdim && (dx * dx + dz * dz <= retain_sq);
             let keep_portal = is_base_world
                 && dim == other_dim
@@ -146,11 +151,13 @@ pub(super) fn tick_chunk_streaming(core: &mut ServerCore) {
                 to_unload.push((dim, cx, cz));
             }
         }
-        if !to_unload.is_empty() {
+        let unloaded_any = !to_unload.is_empty();
+        if unloaded_any {
             if let Some(p) = core.players.get_mut(&pid) {
                 for key in &to_unload {
                     p.loaded_chunks.remove(key);
                 }
+                p.stream_complete_ring = 0;
             }
             for (dim, cx, cz) in to_unload {
                 core.emit(ServerOutgoing::ToPlayer(
@@ -164,27 +171,76 @@ pub(super) fn tick_chunk_streaming(core: &mut ServerCore) {
             }
         }
 
-        let load_sq = eff_r * eff_r;
+        // DLACZEGO: Przy dużych dystansach renderowania (48-512 chunków) lokalny serwer przesyła
+        // zero-copy `Arc`, więc skalujemy limit wysyłki i ograniczamy kolejkę in-flight workerów,
+        // aby najbliższe chunki zawsze generowały się w pierwszej kolejności bez zalewania kanału.
+        let max_send = if is_local {
+            (eff_r as usize).clamp(16, MAX_LOCAL_CHUNKS_SENT_PER_TICK)
+        } else {
+            MAX_CHUNKS_SENT_PER_TICK_PER_PLAYER
+        };
+        let candidate_budget = (max_send * 4).max(MAX_PENDING_GEN_PRIORITY * 2);
+
+        let load_sq = (eff_r as i64) * (eff_r as i64);
         let portal_load_sq = PORTAL_PRESTREAM_RADIUS * PORTAL_PRESTREAM_RADIUS;
         let mut missing = Vec::new();
         let border = core.config.world_border;
-        for dz in -eff_r..=eff_r {
-            let dz_sq = dz * dz;
-            for dx in -eff_r..=eff_r {
-                let d_sq = dx * dx + dz_sq;
+
+        // DLACZEGO: Jedna natywna pętla koncentrycznych pierścieni Czebyszewa dla każdego RD (2..=512).
+        // `stream_complete_ring` pomija w pełni załadowane wewnętrzne pierścienie, a `candidate_budget`
+        // ogranicza skan do aktywnego frontu — teren zawsze ładuje się falą od gracza ku horyzontowi
+        // w czasie O(1)/tick bez skakania do dalekich chunków i bez osobnego kodu dla dużych RD.
+        let anchor = (pdim.to_u8(), px, pz);
+        let start_ring = if unloaded_any {
+            0
+        } else {
+            core.players.get(&pid).map_or(0, |p| {
+                if p.stream_anchor == anchor {
+                    p.stream_complete_ring.max(0)
+                } else {
+                    0
+                }
+            })
+        };
+        let mut complete_ring = start_ring;
+        let mut all_prev_complete = true;
+        for r in start_ring..=eff_r {
+            let missing_before = missing.len();
+            let mut visit = |dx: i32, dz: i32| {
+                let d_sq = (dx as i64) * (dx as i64) + (dz as i64) * (dz as i64);
                 if d_sq <= load_sq {
                     let key = (pdim, px + dx, pz + dz);
-                    if !border.intersects_chunk(key.1, key.2) {
-                        continue;
-                    }
-                    if do_unload_sweep && is_base_world {
-                        all_needed.insert(key);
-                    }
-                    if !current_loaded.contains(&key) {
+                    if border.intersects_chunk(key.1, key.2) && !current_loaded.contains(&key) {
                         missing.push((chunk_stream_priority(dx, dz, fwd_x, fwd_z), key));
                     }
                 }
+            };
+            if r == 0 {
+                visit(0, 0);
+            } else {
+                for dx in -r..=r {
+                    visit(dx, -r);
+                    visit(dx, r);
+                }
+                for dz in -(r - 1)..=(r - 1) {
+                    visit(-r, dz);
+                    visit(r, dz);
+                }
             }
+            if missing.len() == missing_before {
+                if all_prev_complete {
+                    complete_ring = r + 1;
+                }
+            } else {
+                all_prev_complete = false;
+                if missing.len() >= candidate_budget {
+                    break;
+                }
+            }
+        }
+        if let Some(p) = core.players.get_mut(&pid) {
+            p.stream_anchor = anchor;
+            p.stream_complete_ring = complete_ring;
         }
         if is_base_world && !portal_dst_centers.is_empty() {
             let mut portal_queued: HashSet<(DimensionId, i32, i32)> = HashSet::new();
@@ -207,14 +263,6 @@ pub(super) fn tick_chunk_streaming(core: &mut ServerCore) {
         }
         missing.sort_unstable_by_key(|(prio, _)| *prio);
 
-        // DLACZEGO: Przy dużych dystansach renderowania (48-128 chunków) lokalny serwer przesyła
-        // zero-copy `Arc`, więc skalujemy limit wysyłki i ograniczamy kolejkę in-flight workerów,
-        // aby najbliższe chunki zawsze generowały się w pierwszej kolejności bez zalewania kanału.
-        let max_send = if is_local {
-            (eff_r as usize).clamp(16, MAX_LOCAL_CHUNKS_SENT_PER_TICK)
-        } else {
-            MAX_CHUNKS_SENT_PER_TICK_PER_PLAYER
-        };
         let mut sent = 0usize;
         for ((tier, _), (dim, cx, cz)) in missing {
             let (has_in_world, pending_cnt) = if is_base_world {
@@ -308,7 +356,8 @@ pub(super) fn tick_chunk_streaming(core: &mut ServerCore) {
     }
 
     if do_unload_sweep {
-        core.world.unload_unused_chunks(&all_needed, 200);
+        core.world
+            .unload_unused_chunks_in_regions(&all_needed, &active_regions, 200);
     }
 }
 

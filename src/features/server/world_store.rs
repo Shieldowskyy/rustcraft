@@ -682,6 +682,15 @@ impl ServerWorld {
         active_chunks: &HashSet<(DimensionId, i32, i32)>,
         idle_ticks: u64,
     ) -> usize {
+        self.unload_unused_chunks_in_regions(active_chunks, &[], idle_ticks)
+    }
+
+    pub fn unload_unused_chunks_in_regions(
+        &mut self,
+        active_chunks: &HashSet<(DimensionId, i32, i32)>,
+        active_regions: &[(DimensionId, i32, i32, i64)],
+        idle_ticks: u64,
+    ) -> usize {
         let cutoff = self.tick_counter.saturating_sub(idle_ticks);
         let save_tick = self.tick_counter;
         let persistence = self.persistence.clone();
@@ -694,7 +703,15 @@ impl ServerWorld {
         ] {
             let mut dirty_batches: HashMap<(i32, i32), Vec<RegionBatchEntry>> = HashMap::new();
             map.retain(|&(cx, cz), sc| {
-                if active_chunks.contains(&(dim, cx, cz)) || sc.last_used_tick > cutoff {
+                let in_region = active_regions.iter().any(|&(rdim, px, pz, r_sq)| {
+                    if rdim != dim {
+                        return false;
+                    }
+                    let dx = (cx - px) as i64;
+                    let dz = (cz - pz) as i64;
+                    dx * dx + dz * dz <= r_sq
+                });
+                if in_region || active_chunks.contains(&(dim, cx, cz)) || sc.last_used_tick > cutoff {
                     return true;
                 }
                 // DLACZEGO: Singleplayer (`Memory` / `SaveSlot`) cannot reload individual chunks

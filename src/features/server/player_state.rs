@@ -265,7 +265,7 @@ impl ServerCore {
         }
     }
 
-    pub fn set_player_view_distance(&mut self, id: u32, chunks: u8) {
+    pub fn set_player_view_distance(&mut self, id: u32, chunks: u16) {
         if let Some(p) = self.players.get_mut(&id) {
             p.view_distance = chunks.clamp(2, self.config.view_distance.max(2));
         }

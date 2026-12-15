@@ -83,8 +83,8 @@ impl RustCraftApp {
 
         if let Some(client) = &mut self.net_client {
             if client.is_connected && !self.player.is_dead() {
-                let max_vd = crate::core::settings::max_render_distance().min(128).max(2);
-                let desired_vd = self.settings.render_distance.clamp(2, max_vd) as u8;
+                let max_vd = crate::core::settings::max_render_distance().min(512).max(2);
+                let desired_vd = self.settings.render_distance.clamp(2, max_vd) as u16;
                 if client.last_sent_view_distance != desired_vd {
                     client.send_view_distance(desired_vd);
                 }
@@ -165,8 +165,8 @@ impl RustCraftApp {
     }
 
     pub(super) fn sync_playing_player_pre_actions(&mut self) {
-        let max_vd = crate::core::settings::max_render_distance().min(128).max(2);
-        let desired_vd = self.settings.render_distance.clamp(2, max_vd) as u8;
+        let max_vd = crate::core::settings::max_render_distance().min(512).max(2);
+        let desired_vd = self.settings.render_distance.clamp(2, max_vd) as u16;
         let active_dim = self.world.active_dimension.to_u8();
 
         if let Some(client) = &mut self.net_client {

@@ -89,7 +89,7 @@ pub enum ClientPacket {
         z: f32,
     },
     ViewDistance {
-        chunks: u8,
+        chunks: u16,
     },
     PortalIgniteRequest {
         dimension: u8,
@@ -235,7 +235,7 @@ pub enum ServerPacket {
         gamemode: u8,
         permission_level: u8,
         allow_fly: bool,
-        view_distance: u8,
+        view_distance: u16,
         dimension: u8,
     },
     LoginDisconnect {

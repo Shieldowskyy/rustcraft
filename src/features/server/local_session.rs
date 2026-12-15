@@ -34,7 +34,7 @@ pub struct LocalServerSession {
     pub core: ServerCore,
     pub local_player_id: u32,
     pub save_slot: u8,
-    pub last_view_distance: u8,
+    pub last_view_distance: u16,
     pub last_acknowledged_teleport_id: u32,
     tick_accum: f32,
     pickup_cooldowns: HashMap<(u8, u32), f64>,
@@ -47,7 +47,7 @@ impl LocalServerSession {
         loaded_world: World,
         start_pos: Vec3,
         nickname: String,
-        view_distance: u8,
+        view_distance: u16,
         initial_inv: InventorySnapshot,
     ) -> (Self, World) {
         let slot_dir = (save_slot > 0).then(|| crate::features::world::save_slot_dir(save_slot));
@@ -67,7 +67,7 @@ impl LocalServerSession {
         mut loaded_world: World,
         start_pos: Vec3,
         nickname: String,
-        view_distance: u8,
+        view_distance: u16,
         initial_inv: InventorySnapshot,
         script_dir: Option<&std::path::Path>,
     ) -> (Self, World) {
@@ -88,7 +88,7 @@ impl LocalServerSession {
         let gamemode = loaded_world.gamemode;
         let generator_type = loaded_world.generator_type;
         let saved_player = loaded_world.saved_player.clone();
-        let view_dist = view_distance.clamp(2, 128);
+        let view_dist = view_distance.clamp(2, 512);
 
         let world_spawn = loaded_world.world_spawn.unwrap_or(start_pos);
         let cfg = ServerCoreConfig {
@@ -301,8 +301,8 @@ impl LocalServerSession {
         });
     }
 
-    pub fn send_view_distance(&mut self, chunks: u8) {
-        let clamped = chunks.clamp(2, 128);
+    pub fn send_view_distance(&mut self, chunks: u16) {
+        let clamped = chunks.clamp(2, 512);
         // DLACZEGO: W trybie lokalnym gracz kontroluje limit serwera — zwiększenie Render Distance
         // w trakcie gry musi zaktualizować `core.config.view_distance`, inaczej `set_player_view_distance`
         // obetnie zasięg do początkowej wartości z momentu uruchomienia świata.

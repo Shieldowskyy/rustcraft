@@ -136,18 +136,22 @@ fn test_cycle_brightness() {
 }
 
 #[test]
-fn test_cycle_render_distance_reaches_128_on_desktop() {
+fn test_cycle_render_distance_reaches_512_on_desktop() {
     let mut settings = GameSettings::default();
     settings.render_distance = 16;
-    let expected = [24, 32, 48, 64, 96, 128];
+    let expected = [24, 32, 48, 64, 96, 128, 256, 384, 512];
     for &tier in &expected {
         settings.cycle_render_distance(true);
         assert_eq!(settings.render_distance, tier);
     }
+    let encoded = settings.encode_bytes();
+    let decoded = GameSettings::decode_bytes(&encoded).expect("valid RCST at RD 512");
+    assert_eq!(decoded.render_distance, 512);
+
     settings.cycle_render_distance(true);
     assert_eq!(settings.render_distance, 2);
     settings.cycle_render_distance(false);
-    assert_eq!(settings.render_distance, 128);
+    assert_eq!(settings.render_distance, 512);
 }
 
 #[test]

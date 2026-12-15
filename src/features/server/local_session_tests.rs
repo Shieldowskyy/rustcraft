@@ -350,7 +350,14 @@ fn local_session_view_distance_scales_beyond_32_and_streams_distant_chunks() {
     assert_eq!(session.core.config.view_distance, 48);
     assert_eq!(session.core.players.get(&1).unwrap().view_distance, 48);
 
-    // Pre-populate a distant chunk at radius 40 (> 32) on the server and verify streaming sends it.
+    // Mark inner Chebyshev rings < 40 as already loaded so radial ring streaming reaches ring 40 deterministically.
+    if let Some(p) = session.core.players.get_mut(&1) {
+        for dz in -39..=39 {
+            for dx in -39..=39 {
+                p.loaded_chunks.insert((DimensionId::Overworld, scx + dx, scz + dz));
+            }
+        }
+    }
     let far_key = (scx + 40, scz);
     let _ = session
         .core
@@ -385,6 +392,63 @@ fn local_session_view_distance_scales_beyond_32_and_streams_distant_chunks() {
                 if (*cx, *cz) == far_key
         )),
         "Chunk at radius 40 should unload after lowering render distance back to 6"
+    );
+}
+
+#[test]
+fn local_session_view_distance_512_streams_strictly_near_to_far() {
+    let world = World::new_with_generator(9916, WorldGeneratorType::Superflat);
+    let spawn = world.player_position;
+    let scx = (spawn.x.floor() as i32) >> 4;
+    let scz = (spawn.z.floor() as i32) >> 4;
+    let (mut session, _) =
+        LocalServerSession::from_world(1, world, spawn, "Single".into(), 6, empty_inv());
+    let _ = session.drain_pending();
+
+    for tier in [256u16, 384, 512] {
+        session.send_view_distance(tier);
+        assert_eq!(session.core.config.view_distance, tier);
+        assert_eq!(session.core.players.get(&1).unwrap().view_distance, tier);
+    }
+
+    // Pre-populate both a near frontier chunk (r = 7) and a distant chunk (r = 300 > u8::MAX).
+    // The unified radial streamer must load near rings first and never jump ahead to r = 300.
+    let near_key = (scx + 7, scz);
+    let far_key = (scx + 300, scz);
+    let _ = session
+        .core
+        .world
+        .ensure_chunk_sync(DimensionId::Overworld, near_key.0, near_key.1);
+    let _ = session
+        .core
+        .world
+        .ensure_chunk_sync(DimensionId::Overworld, far_key.0, far_key.1);
+
+    let mut streamed_near = false;
+    let mut streamed_far = false;
+    let mut max_streamed_r = 0i32;
+    for _ in 0..8 {
+        let events = session.tick(0.05);
+        for ev in events {
+            if let LocalSessionEvent::ChunkArc { cx, cz, .. } = ev {
+                let r = (cx - scx).abs().max((cz - scz).abs());
+                max_streamed_r = max_streamed_r.max(r);
+                if (cx, cz) == near_key {
+                    streamed_near = true;
+                }
+                if (cx, cz) == far_key {
+                    streamed_far = true;
+                }
+            }
+        }
+    }
+    assert!(
+        streamed_near,
+        "Near frontier chunk (r=7) must stream first at RD 512"
+    );
+    assert!(
+        !streamed_far && max_streamed_r < 32,
+        "Unified radial streaming at RD 512 must never skip ahead to distant rings (max_r={max_streamed_r})"
     );
 }
 

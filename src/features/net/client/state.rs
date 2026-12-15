@@ -47,7 +47,7 @@ pub enum NetworkEvent {
         gamemode: u8,
         permission_level: u8,
         allow_fly: bool,
-        view_distance: u8,
+        view_distance: u16,
         dimension: u8,
     },
     ChunkData {
@@ -314,7 +314,7 @@ pub struct NetworkClient {
     pub disconnect_reason: Option<String>,
     pub last_move_sent: f64,
     pub ping_ms: u32,
-    pub last_sent_view_distance: u8,
+    pub last_sent_view_distance: u16,
     pub last_sent_hotbar_slot: u8,
     pub last_acknowledged_teleport_id: u32,
     pub(super) pending_equipment: HashMap<u32, [u8; 6]>,
@@ -495,11 +495,11 @@ impl NetworkClient {
         });
     }
 
-    pub fn send_view_distance(&mut self, chunks: u8) {
+    pub fn send_view_distance(&mut self, chunks: u16) {
         if !self.is_connected {
             return;
         }
-        let clamped = chunks.clamp(2, 128);
+        let clamped = chunks.clamp(2, 512);
         if self.send_packet(&ClientPacket::ViewDistance { chunks: clamped }).is_ok() {
             self.last_sent_view_distance = clamped;
         }

@@ -730,9 +730,9 @@ pub fn parse_and_migrate_properties(content: &str) -> (ServerConfig, Option<Stri
                 }
             }
             "view-distance" => match val.parse::<u32>() {
-                Ok(vd) if (2..=128).contains(&vd) => cfg.view_distance = vd,
+                Ok(vd) if (2..=512).contains(&vd) => cfg.view_distance = vd,
                 _ => warnings.push(format!(
-                    "Invalid view-distance='{}' (expected 2-128); using default {}",
+                    "Invalid view-distance='{}' (expected 2-512); using default {}",
                     val, defaults.view_distance
                 )),
             },

@@ -199,8 +199,8 @@ impl RustCraftApp {
                     let worker_tracker = tracker.clone();
                     let thread_slot = self.save_slot;
                     let thread_nickname = self.settings.nickname.clone();
-                    let max_vd = crate::core::settings::max_render_distance().min(128).max(2);
-                    let thread_view_distance = self.settings.render_distance.clamp(2, max_vd) as u8;
+                    let max_vd = crate::core::settings::max_render_distance().min(512).max(2);
+                    let thread_view_distance = self.settings.render_distance.clamp(2, max_vd) as u16;
 
                     thread::spawn(move || {
                         let _ = &path;
