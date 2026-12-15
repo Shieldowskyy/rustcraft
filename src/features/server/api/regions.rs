@@ -234,6 +234,13 @@ impl RegionManager {
         flags
     }
 
+    /// Zwraca `true`, jeśli chunk `(dimension, cx, cz)` przecina się z jakimkolwiek zdefiniowanym regionem (`O(1)`).
+    pub fn chunk_intersects_any_region(&self, dimension: DimensionId, cx: i32, cz: i32) -> bool {
+        self.chunk_index
+            .get(&(dimension, cx, cz))
+            .is_some_and(|v| !v.is_empty())
+    }
+
     /// Zwraca migawkę zbioru regionów, w których aktualnie przebywa gracz.
     pub fn player_regions_snapshot(&self, player_id: u32) -> HashSet<String> {
         self.player_regions
