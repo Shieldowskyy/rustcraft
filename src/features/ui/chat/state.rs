@@ -533,46 +533,68 @@ impl ChatState {
                 .collect();
         }
 
-        if let Some(first_cmd) = prev_tokens.first().and_then(|c| c.strip_prefix('/')) {
-            let cmd = first_cmd.to_ascii_lowercase();
-            let arg_idx = prev_tokens.len();
-            match cmd.as_str() {
-                "we" | "worldedit" if arg_idx == 1 => {
-                    return crate::features::server::edit::WORLDEDIT_SUBCOMMANDS
-                        .iter()
-                        .filter(|sub| sub.starts_with(&token_lower))
-                        .map(|sub| (*sub).to_string())
-                        .collect();
+        if let Some(first_cmd) = prev_tokens.first().map(|c| c.trim_start_matches('/')) {
+            if !first_cmd.is_empty() && prev_tokens[0].starts_with('/') {
+                let cmd = first_cmd.to_ascii_lowercase();
+                let arg_idx = prev_tokens.len();
+                match cmd.as_str() {
+                    "we" | "worldedit" if arg_idx == 1 => {
+                        return crate::features::server::edit::WORLDEDIT_SUBCOMMANDS
+                            .iter()
+                            .filter(|sub| sub.starts_with(&token_lower))
+                            .map(|sub| (*sub).to_string())
+                            .collect();
+                    }
+                    "br" | "brush" if arg_idx == 1 => {
+                        return crate::features::server::edit::BRUSH_SUBCOMMANDS
+                            .iter()
+                            .filter(|sub| sub.starts_with(&token_lower))
+                            .map(|sub| (*sub).to_string())
+                            .collect();
+                    }
+                    "we" | "worldedit"
+                        if arg_idx == 2
+                            && matches!(
+                                prev_tokens[1].to_ascii_lowercase().as_str(),
+                                "br" | "brush"
+                            ) =>
+                    {
+                        return crate::features::server::edit::BRUSH_SUBCOMMANDS
+                            .iter()
+                            .filter(|sub| sub.starts_with(&token_lower))
+                            .map(|sub| (*sub).to_string())
+                            .collect();
+                    }
+                    "help" | "?" if arg_idx == 1 => {
+                        return crate::features::server::all_command_names_for_completion()
+                            .into_iter()
+                            .filter(|name| name.starts_with(&token_lower))
+                            .collect();
+                    }
+                    "locate" if arg_idx == 1 => {
+                        return ["biome", "structure"]
+                            .iter()
+                            .filter(|sub| sub.starts_with(&token_lower))
+                            .map(|sub| (*sub).to_string())
+                            .collect();
+                    }
+                    "locate" if arg_idx == 2 => {
+                        let sub = prev_tokens[1].to_ascii_lowercase();
+                        let pool: &[&str] = match sub.as_str() {
+                            "biome" => crate::features::world::ALL_BIOME_IDS,
+                            "structure" | "struct" => crate::features::world::ALL_STRUCTURE_IDS,
+                            _ => &[],
+                        };
+                        let mut matches: Vec<String> = pool
+                            .iter()
+                            .filter(|id| id.starts_with(&token_lower))
+                            .map(|id| (*id).to_string())
+                            .collect();
+                        matches.sort();
+                        return matches;
+                    }
+                    _ => {}
                 }
-                "help" | "?" if arg_idx == 1 => {
-                    return crate::features::server::all_command_names_for_completion()
-                        .into_iter()
-                        .filter(|name| name.starts_with(&token_lower))
-                        .collect();
-                }
-                "locate" if arg_idx == 1 => {
-                    return ["biome", "structure"]
-                        .iter()
-                        .filter(|sub| sub.starts_with(&token_lower))
-                        .map(|sub| (*sub).to_string())
-                        .collect();
-                }
-                "locate" if arg_idx == 2 => {
-                    let sub = prev_tokens[1].to_ascii_lowercase();
-                    let pool: &[&str] = match sub.as_str() {
-                        "biome" => crate::features::world::ALL_BIOME_IDS,
-                        "structure" | "struct" => crate::features::world::ALL_STRUCTURE_IDS,
-                        _ => &[],
-                    };
-                    let mut matches: Vec<String> = pool
-                        .iter()
-                        .filter(|id| id.starts_with(&token_lower))
-                        .map(|id| (*id).to_string())
-                        .collect();
-                    matches.sort();
-                    return matches;
-                }
-                _ => {}
             }
         }
 

@@ -366,7 +366,7 @@ pub fn command_required_level(
         }
         "op" | "deop" | "ban" | "unban" | "pardon" | "banlist" | "save-all" | "say"
         | "status" | "script" | "world" | "rg" | "region" | "co" | "coreprotect" | "we"
-        | "worldedit" => PermissionLevel::Admin,
+        | "worldedit" | "br" | "brush" | "mask" | "gmask" => PermissionLevel::Admin,
         "stop" | "exit" | "quit" => PermissionLevel::Owner,
         _ => PermissionLevel::Player,
     }

@@ -10,6 +10,9 @@ use flate2::Compression;
 
 use crate::features::world::{DimensionId, Schematic, SchematicRotation, CHUNK_BLOCKS_LEN};
 
+use super::brush_ops::BrushBinding;
+use super::pattern::BlockMask;
+
 const MAX_HISTORY_ENTRIES_PER_PLAYER: usize = 32;
 const MAX_HISTORY_BYTES_PER_PLAYER: usize = 32 * 1024 * 1024;
 
@@ -79,17 +82,28 @@ pub struct PlayerClipboard {
     pub rotation: SchematicRotation,
 }
 
-/// Zbiorczy stan historii i schowków WorldEdit osadzony w `ServerCore`.
+/// Zbiorczy stan historii, schowków, pędzli (`//brush`) i masek globalnych (`//gmask`) w `ServerCore`.
 #[derive(Default)]
 pub struct EditState {
     undo_stacks: HashMap<Option<u32>, Vec<EditHistoryEntry>>,
     redo_stacks: HashMap<Option<u32>, Vec<EditHistoryEntry>>,
     pub clipboards: HashMap<Option<u32>, PlayerClipboard>,
+    next_brush_id: u32,
+    pub brushes: HashMap<u32, BrushBinding>,
+    pub global_masks: HashMap<u32, BlockMask>,
 }
 
 impl EditState {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn alloc_brush_id(&mut self) -> u32 {
+        self.next_brush_id = self.next_brush_id.wrapping_add(1).max(1);
+        while self.brushes.contains_key(&self.next_brush_id) {
+            self.next_brush_id = self.next_brush_id.wrapping_add(1).max(1);
+        }
+        self.next_brush_id
     }
 
     pub fn push_undo(&mut self, actor: Option<u32>, entry: EditHistoryEntry) {

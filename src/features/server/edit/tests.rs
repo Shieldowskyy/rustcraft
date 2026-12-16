@@ -241,3 +241,209 @@ fn wand_command_grants_tagged_axe_and_clicks_select_pos1_pos2_without_breaking()
     .unwrap();
     assert!(!core.selections.contains_key(&2));
 }
+
+#[test]
+fn brushes_sphere_cyl_smooth_clipboard_masks_patterns_modifiers_and_distant_raycast_work() {
+    use crate::features::net::protocol::ClientPacket;
+    use crate::features::player::ItemStack;
+
+    let mut core = make_we_core();
+    // Build a flat Grass/Dirt/Stone plateau at y=38..=40 across chunks (0,0)..=(3,0) so we can test 60m raycasts too.
+    for cx in 0..=4 {
+        core.world.ensure_chunk_sync(DimensionId::Overworld, cx, 0);
+    }
+    let _ = edit_set(
+        &mut core,
+        Some(1),
+        DimensionId::Overworld,
+        IVec3::new(0, 1, 0),
+        IVec3::new(70, 80, 15),
+        BlockId::Air,
+    )
+    .unwrap();
+    let _ = edit_set(
+        &mut core,
+        Some(1),
+        DimensionId::Overworld,
+        IVec3::new(0, 35, 0),
+        IVec3::new(70, 39, 15),
+        BlockId::Dirt,
+    )
+    .unwrap();
+    let _ = edit_set(
+        &mut core,
+        Some(1),
+        DimensionId::Overworld,
+        IVec3::new(0, 40, 0),
+        IVec3::new(70, 40, 15),
+        BlockId::Grass,
+    )
+    .unwrap();
+
+    // Put tools into hotbar slots 0..=3 for Player 1.
+    {
+        let p = core.players.get_mut(&1).unwrap();
+        p.x = 8.5;
+        p.y = 43.0;
+        p.z = 8.5;
+        p.yaw = 0.0; // +X
+        p.pitch = 0.0;
+        p.selected_hotbar_slot = 0;
+        p.inventory.hotbar = [None; 10];
+        p.inventory.hotbar[0] = Some(ItemStack::new(BlockId::WoodenShovel, 1));
+        p.inventory.hotbar[1] = Some(ItemStack::new(BlockId::IronShovel, 1));
+        p.inventory.hotbar[2] = Some(ItemStack::new(BlockId::GoldShovel, 1));
+        p.inventory.hotbar[3] = Some(ItemStack::new(BlockId::Stick, 1));
+    }
+
+    // 1. Bind weighted sphere brush + `//mask !air` so painting only replaces existing terrain blocks, leaving Air untouched!
+    core.execute_command(Some(1), "//br sphere 50%gold_block,50%diamond_block 3");
+    assert!(is_player_holding_brush(&core, 1));
+    core.execute_command(Some(1), "//mask !air");
+    core.handle_client_packet(
+        1,
+        ClientPacket::UseHeldItem {
+            dimension: 0,
+            target_block: Some((8, 40, 8)),
+        },
+        None,
+        true,
+    )
+    .unwrap();
+    // Above y=40 was Air -> masked out, must remain Air!
+    assert_eq!(
+        core.world.get_block(DimensionId::Overworld, IVec3::new(8, 41, 8)),
+        BlockId::Air
+    );
+    // At y<=40 inside r=3 -> must contain a mix of GoldBlock and DiamondBlock!
+    let mut saw_gold = false;
+    let mut saw_diamond = false;
+    for dx in -2..=2 {
+        for dz in -2..=2 {
+            match core
+                .world
+                .get_block(DimensionId::Overworld, IVec3::new(8 + dx, 40, 8 + dz))
+            {
+                BlockId::GoldBlock => saw_gold = true,
+                BlockId::DiamondBlock => saw_diamond = true,
+                other => panic!("unexpected block {other:?} in masked pattern sphere"),
+            }
+        }
+    }
+    assert!(saw_gold && saw_diamond, "weighted pattern should place both materials");
+
+    // 2. Test `//size`, `//mat`, and `//gmask` + distant server DDA raycast (target_block: None at 50 blocks away!).
+    core.execute_command(Some(1), "//mask off");
+    core.execute_command(Some(1), "//size 2");
+    core.execute_command(Some(1), "//mat obsidian");
+    core.execute_command(Some(1), "/gmask grass");
+    // Build a distant Stone target wall at x=55 (46.5m away from x=8.5 along +X, yaw=0, pitch=0) topped/faced with Grass at (55, 43, 8).
+    core.world
+        .set_block(DimensionId::Overworld, IVec3::new(55, 43, 8), BlockId::Grass);
+    core.world
+        .set_block(DimensionId::Overworld, IVec3::new(55, 42, 8), BlockId::Stone);
+    core.handle_client_packet(
+        1,
+        ClientPacket::UseHeldItem {
+            dimension: 0,
+            target_block: None,
+        },
+        None,
+        true,
+    )
+    .unwrap();
+    // Distant DDA hit (55, 43, 8): Grass matched `/gmask grass` -> Obsidian, while Stone at (55, 42, 8) stayed Stone!
+    assert_eq!(
+        core.world.get_block(DimensionId::Overworld, IVec3::new(55, 43, 8)),
+        BlockId::Obsidian
+    );
+    assert_eq!(
+        core.world.get_block(DimensionId::Overworld, IVec3::new(55, 42, 8)),
+        BlockId::Stone
+    );
+    core.execute_command(Some(1), "/gmask off");
+
+    // 3. Slot 1: `/br cyl emerald_block 2 3` + single `//undo` reverts cylinder stroke!
+    core.players.get_mut(&1).unwrap().selected_hotbar_slot = 1;
+    core.execute_command(Some(1), "/br cyl iron_block 2 3");
+    core.handle_client_packet(
+        1,
+        ClientPacket::UseHeldItem {
+            dimension: 0,
+            target_block: Some((20, 40, 8)),
+        },
+        None,
+        true,
+    )
+    .unwrap();
+    assert_eq!(
+        core.world.get_block(DimensionId::Overworld, IVec3::new(20, 41, 8)),
+        BlockId::IronBlock
+    );
+    core.execute_command(Some(1), "//undo");
+    assert_eq!(
+        core.world.get_block(DimensionId::Overworld, IVec3::new(20, 41, 8)),
+        BlockId::Air
+    );
+
+    // 4. Slot 2: `//br smooth 3 3` smooths a sharp 5-block Grass/Dirt spike down!
+    for y in 41..=45 {
+        core.world.set_block(
+            DimensionId::Overworld,
+            IVec3::new(30, y, 8),
+            if y == 45 { BlockId::Grass } else { BlockId::Dirt },
+        );
+    }
+    core.players.get_mut(&1).unwrap().selected_hotbar_slot = 2;
+    core.execute_command(Some(1), "//br smooth 3 3");
+    core.handle_client_packet(
+        1,
+        ClientPacket::UseHeldItem {
+            dimension: 0,
+            target_block: Some((30, 45, 8)),
+        },
+        None,
+        true,
+    )
+    .unwrap();
+    assert_eq!(
+        core.world.get_block(DimensionId::Overworld, IVec3::new(30, 45, 8)),
+        BlockId::Air,
+        "smooth brush must round down isolated 1x1 spike"
+    );
+
+    // 5. Slot 3: `//copy` + `//br clipboard -a` stamps structure and `//br none` unbinds cleanly!
+    core.world
+        .set_block(DimensionId::Overworld, IVec3::new(2, 41, 2), BlockId::Planks);
+    core.world
+        .set_block(DimensionId::Overworld, IVec3::new(2, 42, 2), BlockId::Torch);
+    {
+        let sel = core.selections.entry(1).or_default();
+        sel.set_pos1(DimensionId::Overworld, IVec3::new(2, 41, 2));
+        sel.set_pos2(DimensionId::Overworld, IVec3::new(2, 42, 2));
+    }
+    core.execute_command(Some(1), "//copy");
+    core.players.get_mut(&1).unwrap().selected_hotbar_slot = 3;
+    core.execute_command(Some(1), "//br clipboard -a");
+    core.handle_client_packet(
+        1,
+        ClientPacket::UseHeldItem {
+            dimension: 0,
+            target_block: Some((40, 40, 8)),
+        },
+        None,
+        true,
+    )
+    .unwrap();
+    assert_eq!(
+        core.world.get_block(DimensionId::Overworld, IVec3::new(40, 41, 8)),
+        BlockId::Planks
+    );
+    assert_eq!(
+        core.world.get_block(DimensionId::Overworld, IVec3::new(40, 42, 8)),
+        BlockId::Torch
+    );
+
+    core.execute_command(Some(1), "//br none");
+    assert!(!is_player_holding_brush(&core, 1));
+}

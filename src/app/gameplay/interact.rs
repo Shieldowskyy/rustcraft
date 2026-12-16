@@ -131,18 +131,23 @@ impl RustCraftApp {
         let mut handled = false;
         let held_slot = self.player.selected_hotbar_slot as usize;
         if let Some(stack) = self.player.inventory.hotbar[held_slot] {
+            let (has_meta_tag, ray_dist) = match (stack.meta_id != 0)
+                .then(|| self.item_metas.get(&stack.meta_id).map(|m| m.tag.as_str()))
+                .flatten()
+            {
+                Some(t) if t.starts_with(crate::features::server::edit::WORLDEDIT_BRUSH_TAG_PREFIX) => {
+                    (true, crate::features::server::edit::MAX_BRUSH_RANGE)
+                }
+                Some(t) => (!t.is_empty(), 8.0),
+                None => (false, 8.0),
+            };
             let target_block = self
                 .world
-                .raycast(self.camera.position, self.camera.forward(), 8.0)
+                .raycast(self.camera.position, self.camera.forward(), ray_dist)
                 .map(|hit| (hit.block_pos.x, hit.block_pos.y, hit.block_pos.z));
             let dim = self.world.active_dimension.to_u8();
             self.send_session_use_held_item(dim, target_block);
-            if stack.meta_id != 0
-                && self
-                    .item_metas
-                    .get(&stack.meta_id)
-                    .is_some_and(|m| !m.tag.is_empty())
-            {
+            if has_meta_tag {
                 self.hand_animation = 0.6;
                 handled = true;
             }

@@ -606,6 +606,9 @@ impl ServerCore {
             })
             .flatten();
         let is_wand = tag.as_deref() == Some(super::edit::WORLDEDIT_WAND_TAG);
+        let is_brush = tag
+            .as_deref()
+            .is_some_and(|t| t.starts_with(super::edit::WORLDEDIT_BRUSH_TAG_PREFIX));
         let mut ev = super::api::ServerEvent::ItemUse(super::api::ItemUseEvent {
             player_id,
             dimension: DimensionId::from_u8(dimension),
@@ -615,15 +618,19 @@ impl ServerCore {
             target_block: target_block.map(|(x, y, z)| IVec3::new(x, y, z)),
             cancelled: false,
         });
-        if self.dispatch_event(&mut ev) && is_wand {
-            if let Some((x, y, z)) = target_block {
-                let _ = super::edit::try_handle_wand_selection(
-                    self,
-                    player_id,
-                    dimension,
-                    IVec3::new(x, y, z),
-                    true,
-                );
+        if self.dispatch_event(&mut ev) {
+            if is_wand {
+                if let Some((x, y, z)) = target_block {
+                    let _ = super::edit::try_handle_wand_selection(
+                        self,
+                        player_id,
+                        dimension,
+                        IVec3::new(x, y, z),
+                        true,
+                    );
+                }
+            } else if is_brush {
+                let _ = super::edit::try_handle_brush_use(self, player_id, dimension, target_block);
             }
         }
     }

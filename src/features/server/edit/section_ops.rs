@@ -12,7 +12,9 @@ use crate::features::world::{DimensionId, CHUNK_SIZE_Y};
 use super::super::audit::current_unix_secs;
 use super::super::block_change::{BlockActor, BulkBlockChange, ChangeCause};
 use super::super::core::ServerCore;
+use super::brush_ops::{edit_cylinder_masked, edit_sphere_masked};
 use super::history::{CompressedChunkSnapshot, EditHistoryEntry};
+use super::pattern::{BlockMask, BlockPattern};
 
 pub const MAX_EDIT_VOLUME: u64 = 16_000_000;
 
@@ -22,18 +24,6 @@ pub struct EditResult {
     pub op_id: u64,
     pub changed_blocks: u64,
     pub chunks_touched: usize,
-}
-
-/// Rozpoznaje nazwę bloku (bez względu na wielkość liter i podkreślenia, np. `stone`, `diamond_block`, `air`).
-pub fn parse_block_name(raw: &str) -> Option<BlockId> {
-    let needle = raw.trim().to_ascii_lowercase().replace(['_', ' '], "");
-    for id in 0..=255u8 {
-        let b = BlockId::from_u8(id);
-        if format!("{b:?}").to_ascii_lowercase() == needle {
-            return Some(b);
-        }
-    }
-    None
 }
 
 fn clamp_bounds(a: IVec3, b: IVec3) -> (IVec3, IVec3) {
@@ -113,12 +103,8 @@ where
                     .meta
                     .player_edit_count
                     .saturating_add(changed.min(u32::MAX as u64) as u32);
-                sc.meta
-                    .flags
-                    .insert(ChunkFlags::PLAYER_EDITED);
-                sc.meta
-                    .flags
-                    .insert(ChunkFlags::SCHEMATIC_PASTED);
+                sc.meta.flags.insert(ChunkFlags::PLAYER_EDITED);
+                sc.meta.flags.insert(ChunkFlags::SCHEMATIC_PASTED);
                 snapshots.push(before_snap);
                 changed_total = changed_total.saturating_add(changed);
             }
@@ -206,6 +192,49 @@ pub fn edit_set(
     })
 }
 
+/// Wypełnia zaznaczony prostopadłościan wzorcem `BlockPattern` (z zachowaniem szybkiej ścieżki `memset` dla 1 bloku).
+pub fn edit_set_pattern(
+    core: &mut ServerCore,
+    sender_id: Option<u32>,
+    dim: DimensionId,
+    a: IVec3,
+    b: IVec3,
+    pattern: &BlockPattern,
+) -> Result<EditResult, String> {
+    if let Some(single) = pattern.as_single_block() {
+        return edit_set(core, sender_id, dim, a, b, single);
+    }
+    let (min, max) = clamp_bounds(a, b);
+    let seed = core.api.tick_counter ^ ((min.x as u64) << 21) ^ (min.z as u64);
+    run_chunk_batched_edit(core, sender_id, dim, min, max, "set", |cx, cz, blocks, mut fluid| {
+        let lx0 = (min.x - (cx << 4)).clamp(0, 15);
+        let lx1 = (max.x - (cx << 4)).clamp(0, 15);
+        let lz0 = (min.z - (cz << 4)).clamp(0, 15);
+        let lz1 = (max.z - (cz << 4)).clamp(0, 15);
+        let mut changed = 0u64;
+        for lx in lx0..=lx1 {
+            let wx = (cx << 4) + lx;
+            let x_base = (lx as usize) << 11;
+            for y in min.y..=max.y {
+                let row = x_base | ((y as usize) << 4);
+                for lz in lz0..=lz1 {
+                    let wz = (cz << 4) + lz;
+                    let idx = row | (lz as usize);
+                    let target = pattern.sample(wx, y, wz, seed).to_u8();
+                    if blocks[idx] != target {
+                        blocks[idx] = target;
+                        if let Some(fm) = fluid.as_deref_mut() {
+                            fm[idx] = 0;
+                        }
+                        changed += 1;
+                    }
+                }
+            }
+        }
+        changed
+    })
+}
+
 /// Podmienia w zaznaczeniu wszystkie bloki `from` na `to` bezpośrednio na wycinkach chunków.
 pub fn edit_replace(
     core: &mut ServerCore,
@@ -216,9 +245,29 @@ pub fn edit_replace(
     from: BlockId,
     to: BlockId,
 ) -> Result<EditResult, String> {
+    edit_replace_masked(
+        core,
+        sender_id,
+        dim,
+        a,
+        b,
+        &BlockMask::single(from),
+        &BlockPattern::single(to),
+    )
+}
+
+/// Podmienia w zaznaczeniu wszystkie bloki pasujące do `from_mask` na wzorzec `to_pattern`.
+pub fn edit_replace_masked(
+    core: &mut ServerCore,
+    sender_id: Option<u32>,
+    dim: DimensionId,
+    a: IVec3,
+    b: IVec3,
+    from_mask: &BlockMask,
+    to_pattern: &BlockPattern,
+) -> Result<EditResult, String> {
     let (min, max) = clamp_bounds(a, b);
-    let from_u8 = from.to_u8();
-    let to_u8 = to.to_u8();
+    let seed = core.api.tick_counter ^ ((min.x as u64) << 21) ^ (min.z as u64);
     run_chunk_batched_edit(
         core,
         sender_id,
@@ -227,25 +276,29 @@ pub fn edit_replace(
         max,
         "replace",
         |cx, cz, blocks, mut fluid| {
-            let lx0 = (min.x - (cx << 4)).clamp(0, 15) as usize;
-            let lx1 = (max.x - (cx << 4)).clamp(0, 15) as usize;
-            let lz0 = (min.z - (cz << 4)).clamp(0, 15) as usize;
-            let lz1 = (max.z - (cz << 4)).clamp(0, 15) as usize;
-            let y0 = min.y as usize;
-            let y1 = max.y as usize;
+            let lx0 = (min.x - (cx << 4)).clamp(0, 15);
+            let lx1 = (max.x - (cx << 4)).clamp(0, 15);
+            let lz0 = (min.z - (cz << 4)).clamp(0, 15);
+            let lz1 = (max.z - (cz << 4)).clamp(0, 15);
             let mut changed = 0u64;
             for lx in lx0..=lx1 {
-                let x_base = lx << 11;
-                for y in y0..=y1 {
-                    let row_base = x_base | (y << 4);
+                let wx = (cx << 4) + lx;
+                let x_base = (lx as usize) << 11;
+                for y in min.y..=max.y {
+                    let row = x_base | ((y as usize) << 4);
                     for lz in lz0..=lz1 {
-                        let idx = row_base | lz;
-                        if blocks[idx] == from_u8 {
-                            blocks[idx] = to_u8;
-                            if let Some(fm) = fluid.as_deref_mut() {
-                                fm[idx] = 0;
+                        let wz = (cz << 4) + lz;
+                        let idx = row | (lz as usize);
+                        let cur = blocks[idx];
+                        if from_mask.matches_u8(cur) {
+                            let target = to_pattern.sample(wx, y, wz, seed).to_u8();
+                            if cur != target {
+                                blocks[idx] = target;
+                                if let Some(fm) = fluid.as_deref_mut() {
+                                    fm[idx] = 0;
+                                }
+                                changed += 1;
                             }
-                            changed += 1;
                         }
                     }
                 }
@@ -264,8 +317,20 @@ pub fn edit_walls(
     b: IVec3,
     block: BlockId,
 ) -> Result<EditResult, String> {
+    edit_walls_pattern(core, sender_id, dim, a, b, &BlockPattern::single(block))
+}
+
+/// Buduje 4 pionowe ściany obwodowe zaznaczenia z wzorca `BlockPattern`.
+pub fn edit_walls_pattern(
+    core: &mut ServerCore,
+    sender_id: Option<u32>,
+    dim: DimensionId,
+    a: IVec3,
+    b: IVec3,
+    pattern: &BlockPattern,
+) -> Result<EditResult, String> {
     let (min, max) = clamp_bounds(a, b);
-    let target = block.to_u8();
+    let seed = core.api.tick_counter ^ ((min.x as u64) << 21) ^ (min.z as u64);
     run_chunk_batched_edit(
         core,
         sender_id,
@@ -290,6 +355,7 @@ pub fn edit_walls(
                     }
                     for y in min.y..=max.y {
                         let idx = x_base | ((y as usize) << 4) | (lz as usize);
+                        let target = pattern.sample(wx, y, wz, seed).to_u8();
                         if blocks[idx] != target {
                             blocks[idx] = target;
                             if let Some(fm) = fluid.as_deref_mut() {
@@ -315,64 +381,20 @@ pub fn edit_sphere(
     block: BlockId,
     hollow: bool,
 ) -> Result<EditResult, String> {
-    let r = radius.clamp(1, 96);
-    let min = IVec3::new(center.x - r, (center.y - r).max(0), center.z - r);
-    let max = IVec3::new(
-        center.x + r,
-        (center.y + r).min(CHUNK_SIZE_Y - 1),
-        center.z + r,
-    );
-    let r_sq = (r as f32 + 0.5) * (r as f32 + 0.5);
-    let inner_r = (r as f32 - 0.5).max(0.0);
-    let inner_sq = inner_r * inner_r;
-    let target = block.to_u8();
-
-    run_chunk_batched_edit(
+    edit_sphere_masked(
         core,
         sender_id,
         dim,
-        min,
-        max,
-        if hollow { "hsphere" } else { "sphere" },
-        |cx, cz, blocks, mut fluid| {
-            let lx0 = (min.x - (cx << 4)).clamp(0, 15);
-            let lx1 = (max.x - (cx << 4)).clamp(0, 15);
-            let lz0 = (min.z - (cz << 4)).clamp(0, 15);
-            let lz1 = (max.z - (cz << 4)).clamp(0, 15);
-            let mut changed = 0u64;
-            for lx in lx0..=lx1 {
-                let dx = ((cx << 4) + lx - center.x) as f32;
-                let dx2 = dx * dx;
-                let x_base = (lx as usize) << 11;
-                for y in min.y..=max.y {
-                    let dy = (y - center.y) as f32;
-                    let dxy2 = dx2 + dy * dy;
-                    if dxy2 > r_sq {
-                        continue;
-                    }
-                    let row = x_base | ((y as usize) << 4);
-                    for lz in lz0..=lz1 {
-                        let dz = ((cz << 4) + lz - center.z) as f32;
-                        let d2 = dxy2 + dz * dz;
-                        if d2 <= r_sq && (!hollow || d2 >= inner_sq) {
-                            let idx = row | (lz as usize);
-                            if blocks[idx] != target {
-                                blocks[idx] = target;
-                                if let Some(fm) = fluid.as_deref_mut() {
-                                    fm[idx] = 0;
-                                }
-                                changed += 1;
-                            }
-                        }
-                    }
-                }
-            }
-            changed
-        },
+        center,
+        radius,
+        &BlockPattern::single(block),
+        hollow,
+        None,
     )
 }
 
 /// Generuje walec pełny (`hollow = false`) lub pusty (`hollow = true`).
+#[allow(clippy::too_many_arguments)]
 pub fn edit_cylinder(
     core: &mut ServerCore,
     sender_id: Option<u32>,
@@ -383,55 +405,17 @@ pub fn edit_cylinder(
     block: BlockId,
     hollow: bool,
 ) -> Result<EditResult, String> {
-    let r = radius.clamp(1, 96);
-    let h = height.clamp(1, CHUNK_SIZE_Y);
-    let min = IVec3::new(base_center.x - r, base_center.y.max(0), base_center.z - r);
-    let max = IVec3::new(
-        base_center.x + r,
-        (base_center.y + h - 1).min(CHUNK_SIZE_Y - 1),
-        base_center.z + r,
-    );
-    let r_sq = (r as f32 + 0.5) * (r as f32 + 0.5);
-    let inner_r = (r as f32 - 0.5).max(0.0);
-    let inner_sq = inner_r * inner_r;
-    let target = block.to_u8();
-
-    run_chunk_batched_edit(
+    edit_cylinder_masked(
         core,
         sender_id,
         dim,
-        min,
-        max,
-        if hollow { "hcyl" } else { "cyl" },
-        |cx, cz, blocks, mut fluid| {
-            let lx0 = (min.x - (cx << 4)).clamp(0, 15);
-            let lx1 = (max.x - (cx << 4)).clamp(0, 15);
-            let lz0 = (min.z - (cz << 4)).clamp(0, 15);
-            let lz1 = (max.z - (cz << 4)).clamp(0, 15);
-            let mut changed = 0u64;
-            for lx in lx0..=lx1 {
-                let dx = ((cx << 4) + lx - base_center.x) as f32;
-                let dx2 = dx * dx;
-                let x_base = (lx as usize) << 11;
-                for lz in lz0..=lz1 {
-                    let dz = ((cz << 4) + lz - base_center.z) as f32;
-                    let d2 = dx2 + dz * dz;
-                    if d2 <= r_sq && (!hollow || d2 >= inner_sq) {
-                        for y in min.y..=max.y {
-                            let idx = x_base | ((y as usize) << 4) | (lz as usize);
-                            if blocks[idx] != target {
-                                blocks[idx] = target;
-                                if let Some(fm) = fluid.as_deref_mut() {
-                                    fm[idx] = 0;
-                                }
-                                changed += 1;
-                            }
-                        }
-                    }
-                }
-            }
-            changed
-        },
+        base_center,
+        radius,
+        height,
+        &BlockPattern::single(block),
+        hollow,
+        None,
+        false,
     )
 }
 

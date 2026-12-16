@@ -1,5 +1,5 @@
-//! Komendy WorldEdit (`//wand`, `//pos1`, `//pos2`, `//set`, `//replace`, `//walls`, `//sphere`, `//hsphere`,
-//! `//cyl`, `//hcyl`, `//copy`, `//cut`, `//paste`, `//rotate`, `//undo`, `//redo`, `//schem` oraz `/we`).
+//! Komendy WorldEdit (`//wand`, `//brush`/`//br`, `//mask`, `//gmask`, `//size`, `//mat`, `//pos1`, `//pos2`,
+//! `//set`, `//replace`, `//walls`, `//sphere`, `//cyl`, `//copy`, `//cut`, `//paste`, `//rotate`, `//undo`, `//redo`, `//schem`).
 
 use crate::core::math::IVec3;
 use crate::features::blocks::BlockId;
@@ -8,17 +8,21 @@ use crate::features::world::{DimensionId, SchematicRotation};
 use super::super::block_change::{BlockActor, ChangeCause};
 use super::super::commands_region::PlayerSelection;
 use super::super::core::ServerCore;
+use super::brush::cmd_brush;
+use super::brush_modifiers::{cmd_mask, cmd_mat, cmd_size};
+use super::brush_ops::{edit_cylinder_masked, edit_sphere_masked};
 use super::history::PlayerClipboard;
+use super::pattern::{BlockMask, BlockPattern};
 use super::section_ops::{
-    edit_cylinder, edit_replace, edit_set, edit_sphere, edit_undo_or_redo, edit_walls,
-    parse_block_name,
+    edit_replace_masked, edit_set, edit_set_pattern, edit_undo_or_redo, edit_walls_pattern,
 };
 use super::wand::give_worldedit_wand;
 
 /// Podkomendy WorldEdit do autouzupełniania `//<Tab>` oraz `/we <Tab>`.
 pub const WORLDEDIT_SUBCOMMANDS: &[&str] = &[
-    "copy", "cut", "cyl", "hcyl", "hsphere", "paste", "pos1", "pos2", "redo", "replace", "rotate",
-    "schem", "schematic", "set", "sphere", "undo", "walls", "wand",
+    "br", "brush", "copy", "cut", "cyl", "gmask", "hcyl", "hsphere", "mask", "mat", "material",
+    "paste", "pos1", "pos2", "redo", "replace", "rotate", "schem", "schematic", "set", "size",
+    "sphere", "undo", "walls", "wand",
 ];
 
 fn sender_pos(core: &ServerCore, sender_id: Option<u32>) -> Option<(u32, DimensionId, IVec3)> {
@@ -43,6 +47,11 @@ fn require_selection(core: &ServerCore, sender_id: Option<u32>) -> Result<(Dimen
 pub fn cmd_worldedit(core: &mut ServerCore, sender_id: Option<u32>, sub: &str, args: &[&str]) {
     match sub {
         "wand" => give_worldedit_wand(core, sender_id),
+        "brush" | "br" => cmd_brush(core, sender_id, args),
+        "mask" => cmd_mask(core, sender_id, args, false),
+        "gmask" => cmd_mask(core, sender_id, args, true),
+        "size" => cmd_size(core, sender_id, args),
+        "mat" | "material" => cmd_mat(core, sender_id, args),
         "pos1" | "pos2" => {
             let Some((pid, dim, pos)) = sender_pos(core, sender_id) else {
                 core.send_system(sender_id, "Only players can set //pos1 or //pos2.");
@@ -60,61 +69,84 @@ pub fn cmd_worldedit(core: &mut ServerCore, sender_id: Option<u32>, sub: &str, a
             }
         }
         "set" => {
-            let Some(&blk_name) = args.first() else {
-                core.send_system(sender_id, "Usage: //set <block>");
+            let Some(&pat_raw) = args.first() else {
+                core.send_system(sender_id, "Usage: //set <pattern>");
                 return;
             };
-            let Some(blk) = parse_block_name(blk_name) else {
-                core.send_system(sender_id, format!("Unknown block '{blk_name}'."));
-                return;
+            let pattern = match BlockPattern::parse(pat_raw) {
+                Ok(p) => p,
+                Err(e) => {
+                    core.send_system(sender_id, e);
+                    return;
+                }
             };
             let (dim, min, max) = match require_selection(core, sender_id) {
                 Ok(b) => b,
                 Err(e) => { core.send_system(sender_id, e); return; }
             };
-            match edit_set(core, sender_id, dim, min, max, blk) {
+            let desc = pattern.describe();
+            match edit_set_pattern(core, sender_id, dim, min, max, &pattern) {
                 Ok(r) => core.send_system(
                     sender_id,
-                    format!("Set {} block(s) across {} chunk(s) to {:?} (op #{}).", r.changed_blocks, r.chunks_touched, blk, r.op_id),
+                    format!("Set {} block(s) across {} chunk(s) to {desc} (op #{}).", r.changed_blocks, r.chunks_touched, r.op_id),
                 ),
                 Err(e) => core.send_system(sender_id, e),
             }
         }
         "replace" => {
-            let (Some(&from_name), Some(&to_name)) = (args.first(), args.get(1)) else {
-                core.send_system(sender_id, "Usage: //replace <from_block> <to_block>");
-                return;
-            };
-            let (Some(from), Some(to)) = (parse_block_name(from_name), parse_block_name(to_name)) else {
-                core.send_system(sender_id, "Unknown block name in //replace.");
-                return;
+            let (from_mask, to_pattern) = match (args.first(), args.get(1)) {
+                (Some(&from_raw), Some(&to_raw)) => {
+                    match (BlockMask::parse(from_raw), BlockPattern::parse(to_raw)) {
+                        (Ok(m), Ok(p)) => (m, p),
+                        (Err(e), _) | (_, Err(e)) => {
+                            core.send_system(sender_id, e);
+                            return;
+                        }
+                    }
+                }
+                (Some(&to_raw), None) => match BlockPattern::parse(to_raw) {
+                    Ok(p) => (BlockMask::non_air(), p),
+                    Err(e) => {
+                        core.send_system(sender_id, e);
+                        return;
+                    }
+                },
+                _ => {
+                    core.send_system(sender_id, "Usage: //replace [from_mask] <to_pattern>");
+                    return;
+                }
             };
             let (dim, min, max) = match require_selection(core, sender_id) {
                 Ok(b) => b,
                 Err(e) => { core.send_system(sender_id, e); return; }
             };
-            match edit_replace(core, sender_id, dim, min, max, from, to) {
+            let from_desc = from_mask.describe().to_string();
+            let to_desc = to_pattern.describe();
+            match edit_replace_masked(core, sender_id, dim, min, max, &from_mask, &to_pattern) {
                 Ok(r) => core.send_system(
                     sender_id,
-                    format!("Replaced {} {:?} -> {:?} across {} chunk(s).", r.changed_blocks, from, to, r.chunks_touched),
+                    format!("Replaced {} ({from_desc} -> {to_desc}) across {} chunk(s).", r.changed_blocks, r.chunks_touched),
                 ),
                 Err(e) => core.send_system(sender_id, e),
             }
         }
         "walls" => {
-            let Some(&blk_name) = args.first() else {
-                core.send_system(sender_id, "Usage: //walls <block>");
+            let Some(&pat_raw) = args.first() else {
+                core.send_system(sender_id, "Usage: //walls <pattern>");
                 return;
             };
-            let Some(blk) = parse_block_name(blk_name) else {
-                core.send_system(sender_id, format!("Unknown block '{blk_name}'."));
-                return;
+            let pattern = match BlockPattern::parse(pat_raw) {
+                Ok(p) => p,
+                Err(e) => {
+                    core.send_system(sender_id, e);
+                    return;
+                }
             };
             let (dim, min, max) = match require_selection(core, sender_id) {
                 Ok(b) => b,
                 Err(e) => { core.send_system(sender_id, e); return; }
             };
-            match edit_walls(core, sender_id, dim, min, max, blk) {
+            match edit_walls_pattern(core, sender_id, dim, min, max, &pattern) {
                 Ok(r) => core.send_system(
                     sender_id,
                     format!("Built walls: {} block(s) across {} chunk(s).", r.changed_blocks, r.chunks_touched),
@@ -123,19 +155,19 @@ pub fn cmd_worldedit(core: &mut ServerCore, sender_id: Option<u32>, sub: &str, a
             }
         }
         "sphere" | "hsphere" => {
-            let (Some(&blk_name), Some(&rad_str)) = (args.first(), args.get(1)) else {
-                core.send_system(sender_id, format!("Usage: //{sub} <block> <radius>"));
+            let (Some(&pat_raw), Some(&rad_str)) = (args.first(), args.get(1)) else {
+                core.send_system(sender_id, format!("Usage: //{sub} <pattern> <radius>"));
                 return;
             };
-            let (Some(blk), Ok(rad)) = (parse_block_name(blk_name), rad_str.parse::<i32>()) else {
-                core.send_system(sender_id, "Invalid block or radius.");
+            let (Ok(pattern), Ok(rad)) = (BlockPattern::parse(pat_raw), rad_str.parse::<i32>()) else {
+                core.send_system(sender_id, "Invalid block pattern or radius.");
                 return;
             };
             let Some((_, dim, center)) = sender_pos(core, sender_id) else {
                 core.send_system(sender_id, "Requires a player location.");
                 return;
             };
-            match edit_sphere(core, sender_id, dim, center, rad, blk, sub == "hsphere") {
+            match edit_sphere_masked(core, sender_id, dim, center, rad, &pattern, sub == "hsphere", None) {
                 Ok(r) => core.send_system(
                     sender_id,
                     format!("Generated {sub}: {} block(s) across {} chunk(s).", r.changed_blocks, r.chunks_touched),
@@ -144,20 +176,20 @@ pub fn cmd_worldedit(core: &mut ServerCore, sender_id: Option<u32>, sub: &str, a
             }
         }
         "cyl" | "hcyl" => {
-            let (Some(&blk_name), Some(&rad_str)) = (args.first(), args.get(1)) else {
-                core.send_system(sender_id, format!("Usage: //{sub} <block> <radius> [height]"));
+            let (Some(&pat_raw), Some(&rad_str)) = (args.first(), args.get(1)) else {
+                core.send_system(sender_id, format!("Usage: //{sub} <pattern> <radius> [height]"));
                 return;
             };
             let height = args.get(2).and_then(|s| s.parse::<i32>().ok()).unwrap_or(1);
-            let (Some(blk), Ok(rad)) = (parse_block_name(blk_name), rad_str.parse::<i32>()) else {
-                core.send_system(sender_id, "Invalid block or radius.");
+            let (Ok(pattern), Ok(rad)) = (BlockPattern::parse(pat_raw), rad_str.parse::<i32>()) else {
+                core.send_system(sender_id, "Invalid block pattern or radius.");
                 return;
             };
             let Some((_, dim, center)) = sender_pos(core, sender_id) else {
                 core.send_system(sender_id, "Requires a player location.");
                 return;
             };
-            match edit_cylinder(core, sender_id, dim, center, rad, height, blk, sub == "hcyl") {
+            match edit_cylinder_masked(core, sender_id, dim, center, rad, height, &pattern, sub == "hcyl", None, false) {
                 Ok(r) => core.send_system(
                     sender_id,
                     format!("Generated {sub}: {} block(s) across {} chunk(s).", r.changed_blocks, r.chunks_touched),
@@ -275,7 +307,7 @@ pub fn cmd_worldedit(core: &mut ServerCore, sender_id: Option<u32>, sub: &str, a
         }
         _ => core.send_system(
             sender_id,
-            "Usage: //wand | //pos1 | //pos2 | //set | //replace | //walls | //sphere | //cyl | //copy | //cut | //paste | //rotate | //undo | //redo | //schem",
+            "Usage: //wand | //br | //mask | //gmask | //size | //mat | //pos1 | //pos2 | //set | //replace | //walls | //sphere | //cyl | //copy | //cut | //paste | //rotate | //undo | //redo | //schem",
         ),
     }
 }

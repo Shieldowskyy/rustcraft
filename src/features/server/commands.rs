@@ -285,6 +285,9 @@ pub(super) fn execute_command(core: &mut ServerCore, sender_id: Option<u32>, raw
             let rest = if args.len() > 1 { &args[1..] } else { &[] };
             super::edit::cmd_worldedit(core, sender_id, &sub, rest);
         }
+        "br" | "brush" => super::edit::cmd_worldedit(core, sender_id, "brush", args),
+        "mask" => super::edit::cmd_worldedit(core, sender_id, "mask", args),
+        "gmask" => super::edit::cmd_worldedit(core, sender_id, "gmask", args),
         "stop" | "exit" | "quit" => {
             core.send_system(sender_id, "Initiating server shutdown...");
             core.emit(ServerOutgoing::RequestShutdown);
