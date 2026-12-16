@@ -43,8 +43,32 @@ impl RustCraftApp {
             self.hand_animation = 1.0;
         }
         let forward = self.camera.forward();
-        let held_tool = self.player.inventory.hotbar[self.player.selected_hotbar_slot as usize]
-            .map(|s| s.block);
+        let held_stack = self.player.inventory.hotbar[self.player.selected_hotbar_slot as usize];
+        let is_we_wand = held_stack
+            .filter(|s| s.meta_id != 0)
+            .and_then(|s| self.item_metas.get(&s.meta_id))
+            .is_some_and(|m| m.tag == crate::features::server::edit::WORLDEDIT_WAND_TAG);
+        if is_we_wand {
+            if self.break_target.is_some() {
+                self.send_session_stop_mining();
+                self.break_target = None;
+                self.break_progress = 0.0;
+                self.dig_sound_timer = 0.0;
+            }
+            if interact_left_just {
+                self.hand_animation = 0.6;
+                if let Some(hit) = self.world.raycast(self.camera.position, forward, 8.0) {
+                    self.send_session_start_mining(
+                        self.world.active_dimension.to_u8(),
+                        hit.block_pos.x,
+                        hit.block_pos.y,
+                        hit.block_pos.z,
+                    );
+                }
+            }
+            return;
+        }
+        let held_tool = held_stack.map(|s| s.block);
         let dmg = held_tool.map(|b| b.attack_damage()).unwrap_or(1.5);
         let mut entity_hit = false;
         let block_reach = if self.player.gamemode == GameMode::Creative {

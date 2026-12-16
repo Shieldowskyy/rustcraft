@@ -1,4 +1,4 @@
-//! Komendy WorldEdit (`//pos1`, `//pos2`, `//set`, `//replace`, `//walls`, `//sphere`, `//hsphere`,
+//! Komendy WorldEdit (`//wand`, `//pos1`, `//pos2`, `//set`, `//replace`, `//walls`, `//sphere`, `//hsphere`,
 //! `//cyl`, `//hcyl`, `//copy`, `//cut`, `//paste`, `//rotate`, `//undo`, `//redo`, `//schem` oraz `/we`).
 
 use crate::core::math::IVec3;
@@ -13,6 +13,13 @@ use super::section_ops::{
     edit_cylinder, edit_replace, edit_set, edit_sphere, edit_undo_or_redo, edit_walls,
     parse_block_name,
 };
+use super::wand::give_worldedit_wand;
+
+/// Podkomendy WorldEdit do autouzupełniania `//<Tab>` oraz `/we <Tab>`.
+pub const WORLDEDIT_SUBCOMMANDS: &[&str] = &[
+    "copy", "cut", "cyl", "hcyl", "hsphere", "paste", "pos1", "pos2", "redo", "replace", "rotate",
+    "schem", "schematic", "set", "sphere", "undo", "walls", "wand",
+];
 
 fn sender_pos(core: &ServerCore, sender_id: Option<u32>) -> Option<(u32, DimensionId, IVec3)> {
     let pid = sender_id?;
@@ -35,6 +42,7 @@ fn require_selection(core: &ServerCore, sender_id: Option<u32>) -> Result<(Dimen
 /// Dyspozytor komend WorldEdit wywoływanych zarówno przez `//<cmd>` jak i `/we <cmd>`.
 pub fn cmd_worldedit(core: &mut ServerCore, sender_id: Option<u32>, sub: &str, args: &[&str]) {
     match sub {
+        "wand" => give_worldedit_wand(core, sender_id),
         "pos1" | "pos2" => {
             let Some((pid, dim, pos)) = sender_pos(core, sender_id) else {
                 core.send_system(sender_id, "Only players can set //pos1 or //pos2.");
@@ -43,7 +51,8 @@ pub fn cmd_worldedit(core: &mut ServerCore, sender_id: Option<u32>, sub: &str, a
             let sel = core.selections.entry(pid).or_default();
             if sub == "pos1" {
                 sel.set_pos1(dim, pos);
-                core.send_system(sender_id, format!("Pos1 set to ({}, {}, {}).", pos.x, pos.y, pos.z));
+                let vol = sel.volume().map_or_else(String::new, |v| format!(" ({v} blocks)"));
+                core.send_system(sender_id, format!("Pos1 set to ({}, {}, {}){vol}.", pos.x, pos.y, pos.z));
             } else {
                 sel.set_pos2(dim, pos);
                 let vol = sel.volume().map_or_else(String::new, |v| format!(" ({v} blocks)"));
@@ -266,7 +275,7 @@ pub fn cmd_worldedit(core: &mut ServerCore, sender_id: Option<u32>, sub: &str, a
         }
         _ => core.send_system(
             sender_id,
-            "Usage: //pos1 | //pos2 | //set | //replace | //walls | //sphere | //cyl | //copy | //cut | //paste | //rotate | //undo | //redo | //schem",
+            "Usage: //wand | //pos1 | //pos2 | //set | //replace | //walls | //sphere | //cyl | //copy | //cut | //paste | //rotate | //undo | //redo | //schem",
         ),
     }
 }

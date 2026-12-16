@@ -112,3 +112,132 @@ fn one_million_block_section_set_completes_under_one_second() {
         BlockId::Stone
     );
 }
+
+#[test]
+fn wand_command_grants_tagged_axe_and_clicks_select_pos1_pos2_without_breaking() {
+    use crate::features::net::protocol::ClientPacket;
+    use crate::features::player::ItemStack;
+
+    let mut core = make_we_core();
+    let p = core.players.get_mut(&1).unwrap();
+    p.x = 6.0;
+    p.y = 43.0;
+    p.z = 6.0;
+    p.selected_hotbar_slot = 0;
+    p.inventory.hotbar = [None; 10];
+
+    let c1 = IVec3::new(4, 42, 4);
+    let c2 = IVec3::new(8, 44, 8);
+    core.world.set_block(DimensionId::Overworld, c1, BlockId::GoldBlock);
+    core.world.set_block(DimensionId::Overworld, c2, BlockId::IronBlock);
+
+    // 1. //wand grants a tagged, unbreakable WoodenAxe in the active empty hotbar slot.
+    core.execute_command(Some(1), "//wand");
+    assert!(is_player_holding_wand(&core, 1));
+    let wand_stack = core.players[&1].inventory.hotbar[0].expect("wand in slot 0");
+    assert_eq!(wand_stack.block, BlockId::WoodenAxe);
+    assert!(wand_stack.meta_id > 0);
+    let meta = core.api.item_meta.get(wand_stack.meta_id).expect("wand meta");
+    assert_eq!(meta.tag, WORLDEDIT_WAND_TAG);
+    assert!(meta.unbreakable);
+    assert!(meta.glint);
+
+    // Running //wand again while already holding the wand does not duplicate it into slot 1.
+    core.execute_command(Some(1), "//wand");
+    assert!(core.players[&1].inventory.hotbar[1].is_none());
+
+    // 2. Left-click (StartMining + defensive BlockChange break) sets Pos1 without breaking c1.
+    core.handle_client_packet(
+        1,
+        ClientPacket::StartMining {
+            dimension: 0,
+            x: c1.x,
+            y: c1.y,
+            z: c1.z,
+        },
+        None,
+        true,
+    )
+    .unwrap();
+    core.handle_client_packet(
+        1,
+        ClientPacket::BlockChange {
+            dimension: 0,
+            x: c1.x,
+            y: c1.y,
+            z: c1.z,
+            block: BlockId::Air.to_u8(),
+        },
+        None,
+        true,
+    )
+    .unwrap();
+    assert_eq!(core.world.get_block(DimensionId::Overworld, c1), BlockId::GoldBlock);
+    assert_eq!(core.selections[&1].pos1, Some(c1));
+
+    // 3. Right-click (UseHeldItem) sets Pos2 and enables //set across the selected cuboid.
+    core.handle_client_packet(
+        1,
+        ClientPacket::UseHeldItem {
+            dimension: 0,
+            target_block: Some((c2.x, c2.y, c2.z)),
+        },
+        None,
+        true,
+    )
+    .unwrap();
+    assert_eq!(core.selections[&1].pos2, Some(c2));
+    assert_eq!(core.selections[&1].volume(), Some(5 * 3 * 5));
+
+    core.execute_command(Some(1), "//set diamond_block");
+    assert_eq!(
+        core.world.get_block(DimensionId::Overworld, IVec3::new(6, 43, 6)),
+        BlockId::DiamondBlock
+    );
+
+    // 4. A normal crafted WoodenAxe (meta_id == 0) is NOT treated as a wand.
+    core.players.get_mut(&1).unwrap().inventory.hotbar[1] =
+        Some(ItemStack::new(BlockId::WoodenAxe, 1));
+    core.players.get_mut(&1).unwrap().selected_hotbar_slot = 1;
+    assert!(!is_player_holding_wand(&core, 1));
+
+    // 5. A non-Admin player cannot obtain or use the WorldEdit wand.
+    core.on_player_join(2, "Guest".to_string(), None, false, false, false, &[]);
+    {
+        let g = core.players.get_mut(&2).unwrap();
+        g.permission_level = PermissionLevel::Player;
+        g.x = 6.0;
+        g.y = 43.0;
+        g.z = 6.0;
+        g.inventory.hotbar = [None; 10];
+    }
+    core.execute_command(Some(2), "//wand");
+    assert!(!is_player_holding_wand(&core, 2));
+
+    // Even if holding a copied wand stack, clicks do not populate selections for non-Admin.
+    core.players.get_mut(&2).unwrap().inventory.hotbar[0] = Some(wand_stack);
+    assert!(is_player_holding_wand(&core, 2));
+    core.handle_client_packet(
+        2,
+        ClientPacket::StartMining {
+            dimension: 0,
+            x: c1.x,
+            y: c1.y,
+            z: c1.z,
+        },
+        None,
+        false,
+    )
+    .unwrap();
+    core.handle_client_packet(
+        2,
+        ClientPacket::UseHeldItem {
+            dimension: 0,
+            target_block: Some((c2.x, c2.y, c2.z)),
+        },
+        None,
+        false,
+    )
+    .unwrap();
+    assert!(!core.selections.contains_key(&2));
+}

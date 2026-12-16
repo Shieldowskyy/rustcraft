@@ -605,6 +605,7 @@ impl ServerCore {
                     .and_then(|m| (!m.tag.is_empty()).then(|| m.tag.clone()))
             })
             .flatten();
+        let is_wand = tag.as_deref() == Some(super::edit::WORLDEDIT_WAND_TAG);
         let mut ev = super::api::ServerEvent::ItemUse(super::api::ItemUseEvent {
             player_id,
             dimension: DimensionId::from_u8(dimension),
@@ -614,7 +615,17 @@ impl ServerCore {
             target_block: target_block.map(|(x, y, z)| IVec3::new(x, y, z)),
             cancelled: false,
         });
-        let _ = self.dispatch_event(&mut ev);
+        if self.dispatch_event(&mut ev) && is_wand {
+            if let Some((x, y, z)) = target_block {
+                let _ = super::edit::try_handle_wand_selection(
+                    self,
+                    player_id,
+                    dimension,
+                    IVec3::new(x, y, z),
+                    true,
+                );
+            }
+        }
     }
 
     fn log_action_result<T>(&self, player_id: u32, action: &str, res: Result<T, &str>) {

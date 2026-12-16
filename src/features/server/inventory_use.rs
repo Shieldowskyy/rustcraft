@@ -494,6 +494,10 @@ impl ServerCore {
         if !(0..CHUNK_SIZE_Y).contains(&y) {
             return;
         }
+        if super::edit::try_handle_wand_selection(self, id, dimension, IVec3::new(x, y, z), false) {
+            clear_player_mining_progress(self, id);
+            return;
+        }
         let in_reach = self.players.get(&id).is_some_and(|p| {
             let dx = (x as f32 + 0.5) - p.x;
             let dy = (y as f32 + 0.5) - p.y;

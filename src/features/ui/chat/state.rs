@@ -513,6 +513,16 @@ impl ChatState {
         let before = self.input_text[..token_start].trim_start();
         let prev_tokens: Vec<&str> = before.split_whitespace().collect();
 
+        // Completing a WorldEdit double-slash command (e.g. `//w` -> `//wand`).
+        if prev_tokens.is_empty() && token.starts_with("//") {
+            let prefix = token_lower.trim_start_matches('/');
+            return crate::features::server::edit::WORLDEDIT_SUBCOMMANDS
+                .iter()
+                .filter(|name| name.starts_with(prefix))
+                .map(|name| format!("//{name}"))
+                .collect();
+        }
+
         // Completing the command name itself (e.g. `/m` -> `/msg`).
         if prev_tokens.is_empty() && token.starts_with('/') {
             let prefix = token_lower.trim_start_matches('/');
@@ -527,6 +537,13 @@ impl ChatState {
             let cmd = first_cmd.to_ascii_lowercase();
             let arg_idx = prev_tokens.len();
             match cmd.as_str() {
+                "we" | "worldedit" if arg_idx == 1 => {
+                    return crate::features::server::edit::WORLDEDIT_SUBCOMMANDS
+                        .iter()
+                        .filter(|sub| sub.starts_with(&token_lower))
+                        .map(|sub| (*sub).to_string())
+                        .collect();
+                }
                 "help" | "?" if arg_idx == 1 => {
                     return crate::features::server::all_command_names_for_completion()
                         .into_iter()

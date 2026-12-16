@@ -431,6 +431,18 @@ pub(super) fn handle_block_change(
 
     let is_break = matches!(new_block, BlockId::Air | BlockId::Water)
         && !matches!(prev_block, BlockId::Air | BlockId::Water | BlockId::Lava);
+    if is_break && super::edit::is_player_holding_wand(core, player_id) {
+        super::inventory_use::revert_client_block(core, player_id, dim, pos, prev_block);
+        super::inventory_use::clear_player_mining_progress(core, player_id);
+        let already_selected = core
+            .selections
+            .get(&player_id)
+            .is_some_and(|s| s.dimension == Some(dim) && s.pos1 == Some(pos));
+        if !already_selected {
+            let _ = super::edit::try_handle_wand_selection(core, player_id, dimension, pos, false);
+        }
+        return Ok(());
+    }
     let cause = if is_break {
         super::block_change::ChangeCause::Break
     } else {

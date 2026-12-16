@@ -116,6 +116,21 @@ pub(super) fn add_server_item_meta(
 }
 
 pub(super) fn damage_held_tool(core: &mut ServerCore, id: u32, amount: u16) -> bool {
+    let held_meta = core
+        .players
+        .get(&id)
+        .and_then(|p| p.inventory.hotbar.get(p.selected_hotbar_slot as usize))
+        .and_then(|s| s.map(|st| st.meta_id))
+        .unwrap_or(0);
+    if held_meta > 0
+        && core
+            .api
+            .item_meta
+            .get(held_meta)
+            .is_some_and(|m| m.unbreakable)
+    {
+        return false;
+    }
     let Some(p) = core.players.get_mut(&id) else {
         return false;
     };
