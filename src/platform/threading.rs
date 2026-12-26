@@ -2,6 +2,9 @@
 //! Keeps all `rayon` / Vita `sceKernel*` / single-threaded WASM branching out of `features/`.
 //! Inputs: slices or worker indices; Side effects: configures global thread pool or thread affinity.
 
+mod chunk_queue;
+pub(crate) use chunk_queue::{ChunkQueue, ChunkWork};
+
 /// Initializes the global parallel worker pool on targets supporting `rayon`.
 pub fn init_global_thread_pool() {
     #[cfg(all(

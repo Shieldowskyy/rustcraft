@@ -2,13 +2,14 @@
 //! Holds chunk storage, block overrides, lighting caches, tile entities, and async gen channels.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::Receiver;
 use std::sync::Mutex;
 
 use crate::core::math::{IVec3, Vec3};
 use crate::features::blocks::BlockId;
 use crate::features::physics::RaycastHit;
 use crate::features::player::{GameMode, SavedPlayerData};
+use crate::platform::threading::ChunkQueue;
 
 use super::biome::WorldGeneratorType;
 use super::chunk::Chunk;
@@ -19,6 +20,7 @@ use super::portals::PortalLink;
 use super::tile_entity::{ChestAnimState, ChestData, FurnaceData};
 use super::weather::WeatherState;
 
+pub(super) type ChunkGenReq = (i32, i32, u32, WorldGeneratorType, DimensionId);
 pub(super) type NetChunkDecodeReq = (u64, DimensionId, i32, i32, Vec<u8>);
 pub(super) type NetChunkDecodeRes =
     (u64, DimensionId, i32, i32, Result<(Chunk, ChunkLightScan), String>);
@@ -63,9 +65,9 @@ pub struct World {
     pub pending_explosions: Vec<Vec3>,
     pub primed_tnts: Vec<PrimedTnt>,
     pub weather: WeatherState,
-    pub(super) chunk_req_tx: Option<Sender<(i32, i32, u32, WorldGeneratorType, DimensionId)>>,
+    pub(super) chunk_req_tx: Option<ChunkQueue<ChunkGenReq>>,
     pub(super) chunk_res_rx: Option<Mutex<Receiver<(DimensionId, Chunk)>>>,
-    pub(super) net_chunk_req_tx: Option<Sender<NetChunkDecodeReq>>,
+    pub(super) net_chunk_req_tx: Option<ChunkQueue<NetChunkDecodeReq>>,
     pub(super) net_chunk_res_rx: Option<Mutex<Receiver<NetChunkDecodeRes>>>,
     pub(super) pending_net_chunks: HashMap<(DimensionId, i32, i32), u64>,
     pub(super) pending_net_block_edits: HashMap<(DimensionId, i32, i32), Vec<(IVec3, BlockId, u8)>>,
