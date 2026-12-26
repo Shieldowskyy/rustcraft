@@ -93,7 +93,10 @@ pub fn settings_graphics_rects(width: usize, height: usize) -> [(i32, i32, i32, 
     })
 }
 
-pub fn settings_controls_rects(width: usize, height: usize) -> [(i32, i32, i32, i32); 12] {
+const CONTROL_OPTION_COUNT: usize = 13;
+pub type SettingsControlsRects = [(i32, i32, i32, i32); CONTROL_OPTION_COUNT];
+
+pub fn settings_controls_rects(width: usize, height: usize) -> SettingsControlsRects {
     settings_column_rects(width, height, 24, 5, 6)
 }
 
@@ -449,7 +452,7 @@ fn build_audio_options(settings: &GameSettings) -> [String; 8] {
     ]
 }
 
-fn build_controls_options(settings: &GameSettings) -> [String; 12] {
+fn build_controls_options(settings: &GameSettings) -> [String; CONTROL_OPTION_COUNT] {
     let on_str = t("settings.on");
     let off_str = t("settings.off");
     let sprint_str = t(settings.sprint_mode.translation_key());
@@ -466,6 +469,7 @@ fn build_controls_options(settings: &GameSettings) -> [String; 12] {
         t_fmt("settings.sprint_mode", &[sprint_str]),
         t_fmt("settings.sneak_mode", &[sneak_str]),
         t_fmt("settings.jump_mode", &[jump_str]),
+        t_fmt("settings.fly_speed", &[&settings.fly_speed.multiplier().to_string()]),
         t_fmt("settings.invert_y", &[if settings.invert_y { on_str } else { off_str }]),
         t_fmt("settings.invert_z", &[if settings.invert_z { on_str } else { off_str }]),
         t_fmt("settings.invert_scroll", &[if settings.invert_scroll { on_str } else { off_str }]),
@@ -575,7 +579,7 @@ pub fn draw_settings_menu(
         let options = build_controls_options(settings);
         let rects = settings_controls_rects(width, height);
         for (i, (label, &rect)) in options.iter().zip(rects.iter()).enumerate() {
-            draw_option_button(&mut ui, label, rect, hovered_idx == Some(i), i == 10 || i == 11, mouse_pos);
+            draw_option_button(&mut ui, label, rect, hovered_idx == Some(i), i >= CONTROL_OPTION_COUNT - 2, mouse_pos);
         }
     } else if active_tab == 3 {
         let options = build_debug_options(settings, server_ip, profiler_copied);

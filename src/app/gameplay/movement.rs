@@ -5,8 +5,8 @@
 use crate::core::controls::Action;
 use crate::core::math::Vec3;
 use crate::gameplay::physics::{
-    move_flying_player_with_collision, move_player_with_collision, player_touches_ladder,
-    CROUCH_EYE_OFFSET, CROUCH_HEIGHT, FLY_SPEED, GRAVITY, JUMP_SPEED, PLAYER_HALF_WIDTH,
+    flight_speed, move_flying_player_with_collision, move_player_with_collision, player_touches_ladder,
+    CROUCH_EYE_OFFSET, CROUCH_HEIGHT, GRAVITY, JUMP_SPEED, PLAYER_HALF_WIDTH,
     SNEAK_SPEED, SPRINT_JUMP_BOOST, SPRINT_SPEED, STANDING_EYE_OFFSET, STANDING_HEIGHT,
     SWIM_SPEED, TERMINAL_VELOCITY, WALK_SPEED,
 };
@@ -361,8 +361,7 @@ impl RustCraftApp {
 
             let fly_fast = allow_input
                 && (self.controls.is_active(Action::Sprint) || self.sprint_double_tap_active);
-            let fly_mult = if fly_fast { 2.0 } else { 1.0 };
-            let target_fly = move_dir * (FLY_SPEED * fly_mult);
+            let target_fly = move_dir * flight_speed(self.settings.fly_speed, fly_fast);
             let t_fly = 1.0 - (-14.0 * dt).exp();
             self.fly_velocity = self.fly_velocity.lerp(target_fly, t_fly);
 

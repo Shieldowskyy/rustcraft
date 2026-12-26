@@ -375,38 +375,39 @@ impl RustCraftApp {
                             self.settings.cycle_jump_mode(forward);
                             crate::log_info!("SETTINGS", "Jump mode changed to {:?}", self.settings.jump_mode);
                         }
-                        3 => {
+                        3 => self.settings.fly_speed.cycle(forward),
+                        4 => {
                             self.settings.toggle_invert_y();
                             crate::log_info!("SETTINGS", "Invert Y changed to {}", self.settings.invert_y);
                         }
-                        4 => {
+                        5 => {
                             self.settings.toggle_invert_z();
                             crate::log_info!("SETTINGS", "Invert Z changed to {}", self.settings.invert_z);
                         }
-                        5 => {
+                        6 => {
                             self.settings.toggle_invert_scroll();
                             crate::log_info!("SETTINGS", "Invert scroll changed to {}", self.settings.invert_scroll);
                         }
-                        6 => {
+                        7 => {
                             self.settings.cycle_mouse_sensitivity(forward);
                             crate::log_info!("SETTINGS", "Mouse sensitivity changed to {:.1}x", self.settings.mouse_sensitivity);
                         }
-                        7 => {
+                        8 => {
                             self.settings.cycle_gamepad_sensitivity(forward);
                             crate::log_info!("SETTINGS", "Gamepad sensitivity changed to {:.1}x", self.settings.gamepad_sensitivity);
                         }
-                        8 => {
+                        9 => {
                             self.settings.toggle_vibration();
                             if self.settings.vibration {
                                 self.request_rumble(0.5, 0.5, 120);
                             }
                             crate::log_info!("SETTINGS", "Gamepad vibration changed to {}", self.settings.vibration);
                         }
-                        9 => {
+                        10 => {
                             self.settings.toggle_damage_tilt();
                             crate::log_info!("SETTINGS", "Damage tilt changed to {}", self.settings.damage_tilt);
                         }
-                        10 => {
+                        11 => {
                             if is_click && crate::platform::capabilities().supports_rebind_controls {
                                 self.rebind_search.clear();
                                 self.rebind_scroll = 0;
@@ -416,7 +417,7 @@ impl RustCraftApp {
                                 crate::log_info!("SETTINGS", "Opened Controls Rebinding menu");
                             }
                         }
-                        11 => {
+                        12 => {
                             if is_click {
                                 let _ = self.settings.save();
                                 crate::log_info!("SETTINGS", "Saved settings and returned to {:?}", prev);

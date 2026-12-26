@@ -95,6 +95,36 @@ fn test_f11_toggles_fullscreen() {
 }
 
 #[test]
+fn controls_fly_speed_click_changes_creative_flight_immediately() {
+    use crate::app::{AppOutput, PreviousMenu};
+    use crate::core::settings::FlySpeed;
+
+    let mut app = RustCraftApp::new(640, 360, "software", 12345);
+    let mut out = AppOutput::default();
+    app.settings_tab = 2;
+    app.settings.fly_speed = FlySpeed::Normal;
+    let (x, y, w, h) = app.settings_controls_rects[3];
+    let click = InputState {
+        mouse_pos: Some(((x + w - 10) as f32, (y + h / 2) as f32)),
+        mouse_left: true,
+        ..Default::default()
+    };
+    app.update_and_render_settings(&click, PreviousMenu::MainMenu, true, &mut out);
+    assert_eq!(app.settings.fly_speed, FlySpeed::OneAndHalf);
+
+    app.player.gamemode = GameMode::Creative;
+    app.fly_mode = true;
+    let forward = Vec3::new(0.0, 0.0, -1.0);
+    for (sprint, expected) in [(false, 18.0), (true, 36.0)] {
+        app.sprint_double_tap_active = sprint;
+        app.fly_velocity = Vec3::zero();
+        app.update_player_locomotion(0.05, &InputState::default(), forward, false, sprint, &mut out);
+        let acceleration = 1.0 - (-14.0_f32 * 0.05).exp();
+        assert!((app.fly_velocity.z + expected * acceleration).abs() < 0.001);
+    }
+}
+
+#[test]
 fn test_creative_flight_double_tap_space() {
     let mut app = RustCraftApp::new(160, 120, "software", 12345);
     app.enter_superflat_local_session(12345, GameMode::Creative);

@@ -164,6 +164,40 @@ impl JumpMode {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum FlySpeed {
+    #[default]
+    Normal,
+    OneAndHalf,
+    Double,
+    Triple,
+}
+
+impl FlySpeed {
+    const PRESETS: [Self; 4] = [Self::Normal, Self::OneAndHalf, Self::Double, Self::Triple];
+    pub const MAX: Self = Self::Triple;
+
+    pub const fn multiplier(self) -> f32 {
+        match self {
+            Self::Normal => 1.0,
+            Self::OneAndHalf => 1.5,
+            Self::Double => 2.0,
+            Self::Triple => 3.0,
+        }
+    }
+
+    pub(super) fn from_index(index: u8) -> Self {
+        Self::PRESETS.get(index as usize).copied().unwrap_or_default()
+    }
+
+    pub fn cycle(&mut self, forward: bool) {
+        let count = Self::PRESETS.len();
+        let delta = if forward { 1 } else { count - 1 };
+        *self = Self::PRESETS[(*self as usize + delta) % count];
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct GameSettings {
     pub language: Language,
@@ -185,6 +219,7 @@ pub struct GameSettings {
     pub sprint_mode: SprintMode,
     pub sneak_mode: SneakMode,
     pub jump_mode: JumpMode,
+    pub fly_speed: FlySpeed,
     pub invert_y: bool,
     pub invert_z: bool,
     pub invert_scroll: bool,
@@ -237,6 +272,7 @@ impl Default for GameSettings {
             sprint_mode: SprintMode::Hold,
             sneak_mode: SneakMode::Hold,
             jump_mode: JumpMode::Normal,
+            fly_speed: FlySpeed::default(),
             invert_y: false,
             invert_z: false,
             invert_scroll: false,
