@@ -165,7 +165,11 @@ fn sprint_jump_and_sprint_fly_are_not_rubberbanded() {
     }
     assert!((core.players[&1].x - x).abs() < 1e-3);
 
-    // Enable fly and sprint-fly at 24.0 m/s (1.2 blocks/tick).
+    for wx in 10..=29 {
+        for wy in 58..=60 {
+            core.world.set_block(DimensionId::Overworld, IVec3::new(wx, wy, 8), BlockId::Air);
+        }
+    }
     core.players.get_mut(&1).unwrap().allow_fly = true;
     for step in 0..15 {
         core.sim_time += 0.05;
@@ -175,6 +179,37 @@ fn sprint_jump_and_sprint_fly_are_not_rubberbanded() {
         assert!(count_teleports(&mut core).is_empty(), "sprint-fly tick {step} rubberbanded");
     }
     assert!((core.players[&1].x - x).abs() < 1e-3);
+}
+
+#[test]
+fn fastest_flight_is_allowed_only_for_authorized_players_and_still_has_limits() {
+    use crate::core::settings::FlySpeed;
+    use crate::features::physics::flight_speed;
+
+    let mut core = test_core();
+    let (mut x, mut y) = (8.5, 65.0);
+    core.add_player(1, "Pilot".into(), Some(1), false, (x, y, 8.5), 0);
+    let step = flight_speed(FlySpeed::MAX, true) * 0.05;
+    for (dx, dy) in [(step, 0.0), (0.0, step), (0.0, -step)] {
+        for _ in 0..12 {
+            core.sim_time += 0.05;
+            x += dx;
+            y += dy;
+            validate_player_move(&mut core, 1, x, y, 8.5, 0.0, 0.0, false, true, false, 0, 0);
+            assert!(count_teleports(&mut core).is_empty());
+            assert_eq!((core.players[&1].x, core.players[&1].y), (x, y));
+        }
+    }
+
+    core.sim_time += 0.5;
+    validate_player_move(&mut core, 1, x + 20.0, y, 8.5, 0.0, 0.0, false, true, false, 0, 0);
+    assert!(!count_teleports(&mut core).is_empty());
+
+    let mut survival = test_core();
+    survival.add_player(1, "Walker".into(), Some(0), false, (x, y, 8.5), 0);
+    survival.sim_time += 0.05;
+    validate_player_move(&mut survival, 1, x + step, y, 8.5, 0.0, 0.0, false, true, false, 0, 0);
+    assert!(!count_teleports(&mut survival).is_empty());
 }
 
 #[test]

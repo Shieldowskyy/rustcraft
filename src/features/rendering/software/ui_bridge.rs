@@ -178,7 +178,7 @@ impl Renderer {
     }
 
     #[inline(always)]
-    pub fn settings_controls_rects(&self) -> [(i32, i32, i32, i32); 12] {
+    pub fn settings_controls_rects(&self) -> crate::ui::settings_ui::SettingsControlsRects {
         crate::ui::settings_controls_rects(self.width, self.height)
     }
 

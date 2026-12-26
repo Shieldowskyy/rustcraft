@@ -109,6 +109,7 @@
   "settings.sprint_mode": "SPRINT: < {} >",
   "settings.sneak_mode": "SNEAK / CROUCH: < {} >",
   "settings.jump_mode": "JUMP: < {} >",
+  "settings.fly_speed": "FLY SPEED: < {}x >",
   "settings.invert_y": "INVERT Y AXIS: {}",
   "settings.invert_z": "INVERT Z AXIS: {}",
   "settings.invert_scroll": "INVERT SCROLL: {}",

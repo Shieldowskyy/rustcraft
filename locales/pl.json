@@ -106,6 +106,7 @@
   "settings.sprint_mode": "TYP SPRINTU: < {} >",
   "settings.sneak_mode": "TYP KUCANIA: < {} >",
   "settings.jump_mode": "TYP SKAKANIA: < {} >",
+  "settings.fly_speed": "PREDKOSC LOTU: < {}x >",
   "settings.invert_y": "ODWROCENIE OSI Y: {}",
   "settings.invert_z": "ODWROCENIE OSI Z: {}",
   "settings.invert_scroll": "ODWROCENIE SCROLLA: {}",

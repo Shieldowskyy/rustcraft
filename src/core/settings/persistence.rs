@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use crate::core::i18n::Language;
 
 use super::{
-    generate_default_nickname, GameSettings, JumpMode, LeafQuality, SneakMode, SprintMode,
+    generate_default_nickname, FlySpeed, GameSettings, JumpMode, LeafQuality, SneakMode, SprintMode,
 };
 
 #[inline]
@@ -227,6 +227,11 @@ impl GameSettings {
             sprint_mode,
             sneak_mode,
             jump_mode,
+            fly_speed: bytes
+                .get(invert_scroll_offset + 5)
+                .copied()
+                .map(FlySpeed::from_index)
+                .unwrap_or_default(),
             invert_y,
             invert_z,
             invert_scroll,
@@ -343,6 +348,7 @@ impl GameSettings {
         bytes.push(u8::from(self.discord_rich_presence));
         bytes.push(u8::from(self.portal_fx));
         bytes.push(u8::from(self.show_resource_warnings));
+        bytes.push(self.fly_speed as u8);
         bytes
     }
 

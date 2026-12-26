@@ -181,7 +181,7 @@ fn test_minimap_spawn_protection_persistence_roundtrip() {
     assert!(decoded_with_skin.minimap_spawn_protection);
 
     // Truncating the trailing bytes simulates an older settings file and must default to true.
-    let legacy_bytes = &encoded_with_skin[..encoded_with_skin.len() - 6];
+    let legacy_bytes = &encoded_with_skin[..encoded_with_skin.len() - 7];
     let decoded_legacy = GameSettings::decode_bytes(legacy_bytes).expect("legacy RCST bytes");
     assert_eq!(decoded_legacy.skin_file, "custom_skin.png");
     assert!(decoded_legacy.minimap_spawn_protection);
@@ -224,8 +224,7 @@ fn test_entity_lighting_default_and_persistence_roundtrip() {
             .entity_lighting
     );
 
-    // Older settings without trailing entity_lighting + discord_rich_presence + portal_fx + show_resource_warnings bytes must default to true.
-    let legacy = &encoded_off[..encoded_off.len() - 4];
+    let legacy = &encoded_off[..encoded_off.len() - 5];
     assert!(
         GameSettings::decode_bytes(legacy)
             .expect("legacy RCST")
@@ -254,8 +253,7 @@ fn test_discord_rich_presence_default_and_persistence_roundtrip() {
             .discord_rich_presence
     );
 
-    // Older settings without trailing discord_rich_presence + portal_fx + show_resource_warnings bytes must default to true.
-    let legacy = &encoded_off[..encoded_off.len() - 3];
+    let legacy = &encoded_off[..encoded_off.len() - 4];
     assert!(
         GameSettings::decode_bytes(legacy)
             .expect("legacy RCST")
@@ -283,8 +281,7 @@ fn test_portal_fx_default_and_persistence_roundtrip() {
             .portal_fx
     );
 
-    // Older settings without trailing portal_fx + show_resource_warnings bytes must default to true.
-    let legacy = &encoded_off[..encoded_off.len() - 2];
+    let legacy = &encoded_off[..encoded_off.len() - 3];
     assert!(
         GameSettings::decode_bytes(legacy)
             .expect("legacy RCST")
@@ -315,8 +312,7 @@ fn test_resource_warnings_default_and_persistence_roundtrip() {
             .show_resource_warnings
     );
 
-    // Older settings without trailing show_resource_warnings byte must default to true.
-    let legacy = &encoded_off[..encoded_off.len() - 1];
+    let legacy = &encoded_off[..encoded_off.len() - 2];
     assert!(
         GameSettings::decode_bytes(legacy)
             .expect("legacy RCST")
@@ -324,4 +320,23 @@ fn test_resource_warnings_default_and_persistence_roundtrip() {
     );
 }
 
-
+#[test]
+fn fly_speed_cycles_and_loads_legacy_or_invalid_settings_at_normal_speed() {
+    let mut settings = GameSettings::default();
+    assert_eq!(settings.fly_speed, FlySpeed::Normal);
+    settings.show_resource_warnings = false;
+    for multiplier in [1.5, 2.0, 3.0, 1.0] {
+        settings.fly_speed.cycle(true);
+        assert_eq!(settings.fly_speed.multiplier(), multiplier);
+        let decoded = GameSettings::decode_bytes(&settings.encode_bytes()).unwrap();
+        assert_eq!(decoded.fly_speed, settings.fly_speed);
+        assert!(!decoded.show_resource_warnings);
+    }
+    settings.fly_speed.cycle(false);
+    assert_eq!(settings.fly_speed, FlySpeed::MAX);
+    let mut bytes = settings.encode_bytes();
+    bytes.pop();
+    assert_eq!(GameSettings::decode_bytes(&bytes).unwrap().fly_speed, FlySpeed::Normal);
+    bytes.push(255);
+    assert_eq!(GameSettings::decode_bytes(&bytes).unwrap().fly_speed, FlySpeed::Normal);
+}

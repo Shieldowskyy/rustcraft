@@ -66,6 +66,30 @@ fn test_player_collision_separation_distance() {
 }
 
 #[test]
+fn fly_speed_preserves_sprint_and_stops_at_a_thin_wall_at_max_speed() {
+    use crate::core::settings::FlySpeed;
+
+    assert_eq!(flight_speed(FlySpeed::Normal, false), 12.0);
+    assert_eq!(flight_speed(FlySpeed::Normal, true), 24.0);
+    assert_eq!(flight_speed(FlySpeed::OneAndHalf, true), 36.0);
+    assert_eq!(flight_speed(FlySpeed::Double, true), 48.0);
+    let speed = flight_speed(FlySpeed::MAX, true);
+    assert_eq!(speed, 72.0);
+
+    let mut world = World::new_client(crate::features::world::DimensionId::Overworld);
+    let mut chunk = Chunk::new(0, 0, vec![0; (CHUNK_SIZE_X * CHUNK_SIZE_Y * CHUNK_SIZE_Z) as usize], false);
+    chunk.set_local(6, 11, 5, BlockId::Stone);
+    world.chunks.insert((0, 0), chunk);
+    let mut eye = Vec3::new(2.5, 10.0 + STANDING_EYE_OFFSET, 5.5);
+    let mut velocity = Vec3::new(speed, 0.0, 0.0);
+    move_flying_player_with_collision(
+        &world, &mut eye, velocity * 0.1, &mut velocity, STANDING_EYE_OFFSET, STANDING_HEIGHT,
+    );
+    assert!((eye.x - (6.0 - PLAYER_HALF_WIDTH)).abs() < 0.01);
+    assert_eq!(velocity.x, 0.0);
+}
+
+#[test]
 fn move_flying_player_slides_along_walls_and_ceilings() {
     let mut world = World::new();
     let mut chunk = Chunk::new(

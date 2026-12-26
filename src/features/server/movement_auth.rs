@@ -2,16 +2,20 @@
 //! Operuje wyłącznie na stanie `ServerPlayer` i czasie symulacji `core.sim_time` (bez `Instant` ani kodu TCP).
 
 use crate::core::math::{IVec3, Vec3};
+use crate::core::settings::FlySpeed;
 use crate::features::blocks::BlockId;
 use crate::features::net::protocol::{PlayerPosUpdate, ServerPacket};
 use crate::features::physics::{
-    CROUCH_EYE_OFFSET, CROUCH_HEIGHT, PLAYER_HALF_WIDTH, STANDING_EYE_OFFSET, STANDING_HEIGHT,
+    flight_speed, CROUCH_EYE_OFFSET, CROUCH_HEIGHT, PLAYER_HALF_WIDTH, STANDING_EYE_OFFSET, STANDING_HEIGHT,
 };
 use crate::features::world::{DimensionId, World, CHUNK_SIZE_Y};
 
 use super::core::{ServerCore, ServerOutgoing, ServerPlayer};
 use super::entities_tick::box_collides_server_world;
 use super::world_store::ServerWorld;
+
+const FLIGHT_SPEED_LIMIT: f32 = flight_speed(FlySpeed::MAX, true) + 2.0;
+const FLIGHT_BURST_LIMIT: f32 = 13.0;
 
 pub const DEFAULT_AIRBORNE_TIMEOUT_SECS: f64 = 2.0;
 pub const DEFAULT_AIRBORNE_MIN_DROP: f32 = 0.35;
@@ -156,7 +160,7 @@ pub(super) fn validate_player_move(
     let is_spectator = player.gamemode == 3;
     let can_fly = player.allow_fly || matches!(player.gamemode, 1 | 3);
     let horizontal_speed: f32 = (if can_fly {
-        26.0
+        FLIGHT_SPEED_LIMIT
     } else if is_sprinting {
         12.0
     } else {
@@ -166,25 +170,29 @@ pub(super) fn validate_player_move(
         .jump_boost_amplifier
         .map_or(0.0, |amplifier| (amplifier.min(25) as f32 + 1.0) * 1.5);
     let vertical_up_speed: f32 = (if can_fly {
-        26.0
+        FLIGHT_SPEED_LIMIT
     } else {
         10.5 + jump_boost_bonus
     }) * speed_tol;
-    let vertical_down_speed: f32 = (if can_fly { 26.0 } else { 55.0 }) * speed_tol;
+    let vertical_down_speed: f32 = (if can_fly { FLIGHT_SPEED_LIMIT } else { 55.0 }) * speed_tol;
 
     let in_kb_grace = core.sim_time <= player.knockback_grace_until;
     let horiz_cap = (if in_kb_grace {
         12.0
+    } else if can_fly {
+        FLIGHT_BURST_LIMIT
     } else {
         (horizontal_speed * 0.5).max(2.5)
     }) * speed_tol;
     let vert_up_cap = (if in_kb_grace {
         8.0
+    } else if can_fly {
+        FLIGHT_BURST_LIMIT
     } else {
         (vertical_up_speed * 0.5).max(2.5)
     }) * speed_tol;
     let vert_down_cap = (if can_fly {
-        13.0
+        FLIGHT_BURST_LIMIT
     } else {
         (vertical_down_speed * 0.5).max(3.0)
     }) * speed_tol;
