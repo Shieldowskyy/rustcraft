@@ -14,7 +14,9 @@ use crate::features::world::{
     encode_chunk_payload, ChestData, Chunk, DimensionId, FurnaceData, SavedWorldEntities,
     WorldGeneratorType,
 };
-use crate::platform::threading::{background_gen_thread_count, configure_worker_thread_affinity};
+use crate::platform::threading::{
+    background_gen_thread_count, configure_worker_thread_affinity, ChunkQueue, ChunkWork,
+};
 use crate::platform::traits::capabilities;
 
 use super::persistence::{LevelMeta, WorldPersistence};
@@ -92,15 +94,12 @@ impl SaveWorkerJob {
                 next_portal_id,
                 entries,
             } => persistence.save_portals(*next_portal_id, entries),
-            Self::Containers { chests, furnaces } => {
-                persistence.save_containers(chests, furnaces)
-            }
+            Self::Containers { chests, furnaces } => persistence.save_containers(chests, furnaces),
             Self::Entities(entities) => persistence.save_entities(entities),
             Self::AtomicFiles(files) => {
                 for (path, bytes) in files {
-                    crate::platform::storage::write_file(path, bytes).map_err(|e| {
-                        format!("failed to write '{}': {e}", path.display())
-                    })?;
+                    crate::platform::storage::write_file(path, bytes)
+                        .map_err(|e| format!("failed to write '{}': {e}", path.display()))?;
                 }
                 Ok(())
             }
@@ -109,11 +108,94 @@ impl SaveWorkerJob {
     }
 }
 
+fn process_chunk_job(
+    load_persistence: &WorldPersistence,
+    job: ChunkWorkerJob,
+) -> Option<ChunkWorkerResult> {
+    let precompress_on_load = matches!(load_persistence, WorldPersistence::Directory(_));
+    match job {
+        ChunkWorkerJob::LoadOrGenerate {
+            dim,
+            cx,
+            cz,
+            seed,
+            generator_type,
+        } => {
+            let (chunk, meta) = load_persistence
+                .load_chunk_with_meta(dim, cx, cz)
+                .unwrap_or_else(|| {
+                    (
+                        Chunk::generate_for_dimension(cx, cz, seed, generator_type, dim),
+                        ChunkMeta::default(),
+                    )
+                });
+            // DLACZEGO: Singleplayer (`SaveSlot` / `Memory`) streams chunks
+            // zero-copy via `LocalChunkArc` and only compresses lazily if a
+            // remote LAN client connects, saving major CPU during terrain gen.
+            let compressed = if precompress_on_load {
+                match encode_chunk_payload(
+                    &chunk.blocks,
+                    &chunk.biomes,
+                    chunk.fluid_meta.as_deref().map(Vec::as_slice),
+                ) {
+                    Ok(bytes) => Some(Arc::new(bytes)),
+                    Err(err) => {
+                        crate::server_error!(
+                            "[SERVER] Failed to pre-compress loaded chunk ({}, {}, {:?}): {}",
+                            cx,
+                            cz,
+                            dim,
+                            err
+                        );
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            Some(ChunkWorkerResult::Loaded {
+                dim,
+                chunk,
+                meta,
+                compressed,
+            })
+        }
+        ChunkWorkerJob::Recompress {
+            dim,
+            cx,
+            cz,
+            edit_seq,
+            blocks,
+            biomes,
+            fluid_meta,
+        } => match encode_chunk_payload(&blocks, &biomes, fluid_meta.as_deref().map(Vec::as_slice))
+        {
+            Ok(bytes) => Some(ChunkWorkerResult::Compressed {
+                dim,
+                cx,
+                cz,
+                edit_seq,
+                compressed: Arc::new(bytes),
+            }),
+            Err(err) => {
+                crate::server_error!(
+                    "[SERVER] Failed to re-compress chunk ({}, {}, {:?}): {}",
+                    cx,
+                    cz,
+                    dim,
+                    err
+                );
+                None
+            }
+        },
+    }
+}
+
 pub(super) struct WorldWorkerPool {
-    chunk_tx: Option<Sender<ChunkWorkerJob>>,
+    chunk_tx: Option<ChunkQueue<ChunkWorkerJob>>,
     chunk_rx: Option<Mutex<Receiver<ChunkWorkerResult>>>,
     save_tx: Option<SyncSender<SaveWorkerJob>>,
-    handles: Vec<JoinHandle<()>>,
+    save_handle: Option<JoinHandle<()>>,
 }
 
 impl WorldWorkerPool {
@@ -123,129 +205,24 @@ impl WorldWorkerPool {
                 chunk_tx: None,
                 chunk_rx: None,
                 save_tx: None,
-                handles: Vec::new(),
+                save_handle: None,
             };
         }
 
-        let num_threads = background_gen_thread_count().max(1);
-        let precompress_on_load = matches!(persistence, WorldPersistence::Directory(_));
-        let (req_tx, req_rx) = mpsc::channel::<ChunkWorkerJob>();
-        let (res_tx, res_rx) = mpsc::channel::<ChunkWorkerResult>();
-        let req_rx = Arc::new(Mutex::new(req_rx));
-        let mut handles = Vec::with_capacity(num_threads + 1);
-
-        for i in 0..num_threads {
-            let rx_clone = Arc::clone(&req_rx);
-            let tx_clone = res_tx.clone();
-            let load_persistence = persistence.clone();
-            if let Ok(handle) = std::thread::Builder::new()
-                .name(format!("server_chunk_gen_{i}"))
-                .spawn(move || {
-                    configure_worker_thread_affinity(i, false);
-                    while let Some(job) = rx_clone.lock().ok().and_then(|rx| rx.recv().ok()) {
-                        let result = match job {
-                            ChunkWorkerJob::LoadOrGenerate {
-                                dim,
-                                cx,
-                                cz,
-                                seed,
-                                generator_type,
-                            } => {
-                                let (chunk, meta) = load_persistence
-                                    .load_chunk_with_meta(dim, cx, cz)
-                                    .unwrap_or_else(|| {
-                                        (
-                                            Chunk::generate_for_dimension(
-                                                cx,
-                                                cz,
-                                                seed,
-                                                generator_type,
-                                                dim,
-                                            ),
-                                            ChunkMeta::default(),
-                                        )
-                                    });
-                                // DLACZEGO: Singleplayer (`SaveSlot` / `Memory`) streams chunks
-                                // zero-copy via `LocalChunkArc` and only compresses lazily if a
-                                // remote LAN client connects, saving major CPU during terrain gen.
-                                let compressed = if precompress_on_load {
-                                    match encode_chunk_payload(
-                                        &chunk.blocks,
-                                        &chunk.biomes,
-                                        chunk.fluid_meta.as_deref().map(Vec::as_slice),
-                                    ) {
-                                        Ok(bytes) => Some(Arc::new(bytes)),
-                                        Err(err) => {
-                                            crate::server_error!(
-                                                "[SERVER] Failed to pre-compress loaded chunk ({}, {}, {:?}): {}",
-                                                cx,
-                                                cz,
-                                                dim,
-                                                err
-                                            );
-                                            None
-                                        }
-                                    }
-                                } else {
-                                    None
-                                };
-                                Some(ChunkWorkerResult::Loaded {
-                                    dim,
-                                    chunk,
-                                    meta,
-                                    compressed,
-                                })
-                            }
-                            ChunkWorkerJob::Recompress {
-                                dim,
-                                cx,
-                                cz,
-                                edit_seq,
-                                blocks,
-                                biomes,
-                                fluid_meta,
-                            } => match encode_chunk_payload(
-                                &blocks,
-                                &biomes,
-                                fluid_meta.as_deref().map(Vec::as_slice),
-                            ) {
-                                Ok(bytes) => Some(ChunkWorkerResult::Compressed {
-                                    dim,
-                                    cx,
-                                    cz,
-                                    edit_seq,
-                                    compressed: Arc::new(bytes),
-                                }),
-                                Err(err) => {
-                                    crate::server_error!(
-                                        "[SERVER] Failed to re-compress chunk ({}, {}, {:?}): {}",
-                                        cx,
-                                        cz,
-                                        dim,
-                                        err
-                                    );
-                                    None
-                                }
-                            },
-                        };
-                        if let Some(res) = result {
-                            if tx_clone.send(res).is_err() {
-                                break;
-                            }
-                        }
-                    }
-                })
-            {
-                handles.push(handle);
+        let (res_tx, res_rx) = mpsc::channel();
+        let load_persistence = persistence.clone();
+        let chunk_tx = ChunkQueue::new(ChunkWork::Server, move |job| {
+            if let Some(result) = process_chunk_job(&load_persistence, job) {
+                let _ = res_tx.send(result);
             }
-        }
+        });
 
         let (save_tx, save_rx) = mpsc::sync_channel::<SaveWorkerJob>(SAVE_QUEUE_CAPACITY);
         let save_persistence = persistence;
-        if let Ok(save_handle) = std::thread::Builder::new()
+        let save_handle = std::thread::Builder::new()
             .name("server_chunk_save".to_string())
             .spawn(move || {
-                configure_worker_thread_affinity(num_threads, false);
+                configure_worker_thread_affinity(background_gen_thread_count(), false);
                 let mut pending_err: Option<String> = None;
                 while let Ok(job) = save_rx.recv() {
                     if let SaveWorkerJob::Flush(ack_tx) = job {
@@ -264,15 +241,13 @@ impl WorldWorkerPool {
                     }
                 }
             })
-        {
-            handles.push(save_handle);
-        }
+            .ok();
 
         Self {
-            chunk_tx: Some(req_tx),
+            chunk_tx,
             chunk_rx: Some(Mutex::new(res_rx)),
             save_tx: Some(save_tx),
-            handles,
+            save_handle,
         }
     }
 
@@ -312,9 +287,7 @@ impl WorldWorkerPool {
     }
 
     pub(super) fn enqueue_save_blocking(&self, job: SaveWorkerJob) -> bool {
-        self.save_tx
-            .as_ref()
-            .is_some_and(|tx| tx.send(job).is_ok())
+        self.save_tx.as_ref().is_some_and(|tx| tx.send(job).is_ok())
     }
 
     pub(super) fn flush_saves(&self) -> Result<(), String> {
@@ -334,8 +307,13 @@ impl Drop for WorldWorkerPool {
     fn drop(&mut self) {
         self.chunk_tx.take();
         self.save_tx.take();
-        self.chunk_rx.take();
-        for handle in self.handles.drain(..) {
+        // DLACZEGO: Wait for active disk readers before releasing the world directory.
+        if let Some(rx) = self.chunk_rx.take() {
+            if let Ok(rx) = rx.into_inner() {
+                while rx.recv().is_ok() {}
+            }
+        }
+        if let Some(handle) = self.save_handle.take() {
             let _ = handle.join();
         }
     }

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use crate::core::math::Vec3;
 use crate::features::meshing::{ChunkMeshJob, LightSource};
 use crate::features::player::GameMode;
-use crate::platform::threading::{configure_worker_thread_affinity, worker_thread_count};
+use crate::platform::threading::{ChunkQueue, ChunkWork};
 
 use super::biome::WorldGeneratorType;
 use super::chunk::{decode_chunk_payload, Chunk};
@@ -17,7 +17,7 @@ use super::dimension::{
     scan_chunk_lights_and_chests, ChunkSpatialIndex, DimensionId, DimensionStorage,
 };
 use super::weather::WeatherState;
-use super::world_state::{NetChunkDecodeReq, NetChunkDecodeRes, World};
+use super::world_state::{ChunkGenReq, NetChunkDecodeReq, NetChunkDecodeRes, World};
 
 /// Real-time progress milestones emitted while generating or loading a world.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,49 +98,21 @@ impl World {
         if self.net_chunk_req_tx.is_some() {
             return true;
         }
-        let num_threads = worker_thread_count(1, 2, 1);
-        if num_threads == 0 {
-            return false;
-        }
-        let (req_tx, req_rx) = std::sync::mpsc::channel::<NetChunkDecodeReq>();
         let (res_tx, res_rx) = std::sync::mpsc::channel::<NetChunkDecodeRes>();
-        let req_rx = Arc::new(std::sync::Mutex::new(req_rx));
-        let mut spawned = 0usize;
-        for i in 0..num_threads {
-            let req_rx_clone = Arc::clone(&req_rx);
-            let res_tx_clone = res_tx.clone();
-            if std::thread::Builder::new()
-                .name(format!("net_chunk_dec_{}", i))
-                .spawn(move || {
-                    configure_worker_thread_affinity(i, false);
-                    while let Some((seq, dim, cx, cz, compressed)) =
-                        req_rx_clone.lock().ok().and_then(|rx| rx.recv().ok())
-                    {
-                        let decoded = decode_chunk_payload(&compressed).map(
-                            |(blocks, biomes, fluid_meta)| {
-                                let mut chunk = Chunk::new_with_biomes(cx, cz, blocks, biomes, true);
-                                chunk.fluid_meta = fluid_meta.map(Arc::new);
-                                let scan = scan_chunk_lights_and_chests(&chunk);
-                                (chunk, scan)
-                            },
-                        );
-                        if res_tx_clone.send((seq, dim, cx, cz, decoded)).is_err() {
-                            break;
-                        }
-                    }
-                })
-                .is_ok()
-            {
-                spawned += 1;
-            }
-        }
-        if spawned > 0 {
-            self.net_chunk_req_tx = Some(req_tx);
-            self.net_chunk_res_rx = Some(std::sync::Mutex::new(res_rx));
-            true
-        } else {
-            false
-        }
+        let decoder = ChunkQueue::new(ChunkWork::Decode, move |req: NetChunkDecodeReq| {
+            let (seq, dim, cx, cz, compressed) = req;
+            let decoded = decode_chunk_payload(&compressed).map(|(blocks, biomes, fluid_meta)| {
+                let mut chunk = Chunk::new_with_biomes(cx, cz, blocks, biomes, true);
+                chunk.fluid_meta = fluid_meta.map(Arc::new);
+                let scan = scan_chunk_lights_and_chests(&chunk);
+                (chunk, scan)
+            });
+            let _ = res_tx.send((seq, dim, cx, cz, decoded));
+        });
+        let Some(decoder) = decoder else { return false };
+        self.net_chunk_req_tx = Some(decoder);
+        self.net_chunk_res_rx = Some(std::sync::Mutex::new(res_rx));
+        true
     }
 
     pub fn new_with_seed(seed: u32) -> Self {
@@ -158,49 +130,17 @@ impl World {
         generator_type: WorldGeneratorType,
         spawn_pos: Vec3,
     ) -> Self {
-        let num_threads = worker_thread_count(2, 6, 1);
-        let (chunk_req_tx, chunk_res_rx) = if num_threads > 0 {
-            let (req_tx, req_rx) =
-                std::sync::mpsc::channel::<(i32, i32, u32, WorldGeneratorType, DimensionId)>();
-            let (res_tx, res_rx) = std::sync::mpsc::channel::<(DimensionId, Chunk)>();
-            let req_rx = Arc::new(std::sync::Mutex::new(req_rx));
-            crate::log_debug!("WORLD", "Spawned {} asynchronous chunk generation worker threads", num_threads);
-
-            for i in 0..num_threads {
-                let req_rx_clone = Arc::clone(&req_rx);
-                let res_tx_clone = res_tx.clone();
-                let _ = std::thread::Builder::new()
-                    .name(format!("chunk_gen_{}", i))
-                    .spawn(move || {
-                        configure_worker_thread_affinity(i, false);
-                        while let Some((cx, cz, chunk_seed, gen_type, dim)) =
-                            req_rx_clone.lock().ok().and_then(|rx| rx.recv().ok())
-                        {
-                            crate::log_debug!(
-                                "CHUNK",
-                                "Worker generating {:?} chunk ({}, {}) [seed={}, type={:?}]",
-                                dim,
-                                cx,
-                                cz,
-                                chunk_seed,
-                                gen_type
-                            );
-                            if res_tx_clone
-                                .send((
-                                    dim,
-                                    Chunk::generate_for_dimension(cx, cz, chunk_seed, gen_type, dim),
-                                ))
-                                .is_err()
-                            {
-                                break;
-                            }
-                        }
-                    });
-            }
-            (Some(req_tx), Some(std::sync::Mutex::new(res_rx)))
-        } else {
-            (None, None)
-        };
+        let (res_tx, res_rx) = std::sync::mpsc::channel();
+        let chunk_req_tx = ChunkQueue::new(ChunkWork::Generate, move |req: ChunkGenReq| {
+            let (cx, cz, chunk_seed, gen_type, dim) = req;
+            crate::log_debug!(
+                "CHUNK",
+                "Worker generating {dim:?} chunk ({cx}, {cz}) [seed={chunk_seed}, type={gen_type:?}]"
+            );
+            let chunk = Chunk::generate_for_dimension(cx, cz, chunk_seed, gen_type, dim);
+            let _ = res_tx.send((dim, chunk));
+        });
+        let chunk_res_rx = chunk_req_tx.as_ref().map(|_| std::sync::Mutex::new(res_rx));
 
         World {
             name: "New World".to_string(),
